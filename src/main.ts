@@ -3268,15 +3268,44 @@ if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
   });
 }
 const startEmpty = (() => { try { return localStorage.getItem(START_EMPTY) === '1'; } catch { return false; } })();
+/*
+ * The last model comes back at start only on a phone or tablet (touch alone, no mouse), where the
+ * app is reopened rather than files opened; on a computer (and in the desktop app) the app starts
+ * with the sample or empty, and a model double-clicked in the file manager (file association)
+ * opens instead.
+ */
+const touchDevice = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+type DesktopInvoke = (command: string) => Promise<unknown>;
+const desktopInvoke = (window as Window & { __TAURI__?: { core?: { invoke?: DesktopInvoke } } }).__TAURI__?.core?.invoke;
+async function launchedFile() {
+  if (!desktopInvoke) return undefined;
+  const name = await desktopInvoke('opened_file_name');
+  if (typeof name !== 'string' || !name) return undefined;
+  const bytes = await desktopInvoke('opened_file_bytes');
+  return new File([bytes as ArrayBuffer], name);
+}
+// Installed from the browser on a computer (Chrome, Edge): the files it was opened with.
+type LaunchParams = { files: FileSystemFileHandle[] };
+(window as Window & { launchQueue?: { setConsumer(consumer: (params: LaunchParams) => void): void } }).launchQueue?.setConsumer(params => {
+  if (!params.files?.length) return;
+  void Promise.all(params.files.map(handle => handle.getFile())).then(files => openFiles(files)).catch(error => announce(exceptionMessage(error), true));
+});
+function startWithoutModel() {
+  if (loadId !== 0) return;
+  const last = touchDevice ? (() => { try { return localStorage.getItem(LAST_TERRAIN); } catch { return null; } })() : null;
+  const fallback = () => { if (loadId !== 0) return; if (startEmpty) newScene(); else void loadSample(); };
+  if (last) void restoreTerrainOnly(last).then(found => { if (!found) fallback(); }); else fallback();
+}
 // The page went down twice while opening the same model: do not try a third time.
 const crashed = loadGuard.read(), crashedInUse = sessionGuard.start();
 if (crashed && crashed.attempts >= 2) giveUpModel(crashed.key.split('|')[0]);
 else if (crashedInUse) { loadGuard.done(); giveUpModel(crashedInUse.split('|')[0], true); }
-else void loadLastModel().then(file => {
+else void launchedFile().catch(error => { announce(exceptionMessage(error), true); return undefined; }).then(file => {
+  if (file) { if (loadId === 0) openFiles([file]); return; }
+  if (!touchDevice) { startWithoutModel(); return; }
+  void restoreLast();
+});
+function restoreLast() { return loadLastModel().then(file => {
   if (file && loadId === 0) void loadFile(file);
-  else if (loadId === 0) {
-    const last = (() => { try { return localStorage.getItem(LAST_TERRAIN); } catch { return null; } })();
-    const fallback = () => { if (loadId !== 0) return; if (startEmpty) newScene(); else void loadSample(); };
-    if (last) void restoreTerrainOnly(last).then(found => { if (!found) fallback(); }); else fallback();
-  }
-}).catch(() => { if (startEmpty) newScene(); else void loadSample(); });
+  else startWithoutModel();
+}).catch(() => { if (startEmpty) newScene(); else void loadSample(); }); }
