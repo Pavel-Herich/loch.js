@@ -513,3 +513,4 @@ body.light-view .object-marker.cave span{color:#005a78}
 .info-image span:empty{display:none}
 #info-card.has-image .info-actions{background:#162531f2}
 #info-card.has-image header{background:#162531f2}
+.webtopo-eye{float:right;margin:0 0 4px 8px;padding:3px 10px;border:1px solid #678599;border-radius:6px;background:#09131c;color:inherit;font:inherit;font-size:.85rem}

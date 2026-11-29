@@ -233,6 +233,16 @@ let webtopoData: WebTopoData | undefined, webtopoPlacements: Placement[] = [];
 let webtopoShowWanted = new URLSearchParams(location.search).has('webtopo');
 let webtopoPick: string | undefined, webtopoPickDown: { x: number; y: number } | undefined;
 const asciiName = (name: string) => removeDiacritics(name);
+/** WebTopo surveys hidden in loch.js (by id); they still carry the surveys attached to them. */
+const WEBTOPO_HIDDEN_KEY = 'loch.js.webtopo-hidden';
+function webtopoHidden(): Set<string> {
+  try { return new Set(JSON.parse(localStorage.getItem(WEBTOPO_HIDDEN_KEY) || '[]')); } catch { return new Set(); }
+}
+function setWebtopoHidden(id: string, hidden: boolean) {
+  const all = webtopoHidden();
+  if (hidden) all.add(id); else all.delete(id);
+  try { localStorage.setItem(WEBTOPO_HIDDEN_KEY, JSON.stringify([...all])); } catch { /* Storage full. */ }
+}
 function webtopoAttachments(): Record<string, string> {
   try { return JSON.parse(localStorage.getItem(WEBTOPO_ATTACH_KEY) || '{}') ?? {}; } catch { return {}; }
 }
@@ -250,7 +260,8 @@ function refreshWebTopo() {
   try { json = localStorage.getItem(WEBTOPO_KEY); } catch { /* No storage. */ }
   webtopoData = parseWebTopo(json);
   webtopoPlacements = hasModel && centreline.stationDetails.length ? placeAll(webtopoListed(), centreline.stationDetails, webtopoAttachments()) : [];
-  webtopoOverlay.set(webtopoPlacements, webtopoData?.current ?? '', worldOrigin);
+  const hidden = webtopoHidden();
+  webtopoOverlay.set(webtopoPlacements.filter(p => !hidden.has(p.survey.id)), webtopoData?.current ?? '', worldOrigin);
   webtopoOverlay.group.visible = webtopoToggle.checked;
   invalidateView();
   if (webtopoShowWanted && hasModel) { webtopoShowWanted = false; showWebTopo(true); }
@@ -259,7 +270,8 @@ function refreshWebTopo() {
 const webtopoCurrent = () => webtopoPlacements.find(p => p.survey.id === webtopoData?.current);
 /** One card for all surveys: the one open in WebTopo in detail, the others one row each. */
 function showWebTopo(focus = false) {
-  const rows: [string, string][] = [], actions: InfoAction[] = [];
+  const rows: [string, string, string?][] = [], actions: InfoAction[] = [];
+  const hidden = webtopoHidden(), hiddenNote = (id: string) => hidden.has(id) ? ' · hidden' : '';
   const listed = webtopoListed();
   if (!webtopoData || !listed.length) rows.push(['Note', 'No WebTopo survey on this device yet. Measure in WebTopo (pavel-herich.github.io/WebTopo) on this phone and it appears here.']);
   else if (!hasModel || !centreline.stationDetails.length) rows.push(['Note', 'Open the cave model first.']);
@@ -267,21 +279,34 @@ function showWebTopo(focus = false) {
   if (current) {
     const c = current.correction;
     const time = current.survey.modified ? ` · ${new Date(current.survey.modified).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-    rows.push(['Open in WebTopo', `${asciiName(current.survey.name)} · ${current.survey.date}`],
+    rows.push(['Open in WebTopo', `${asciiName(current.survey.name)} · ${current.survey.date}${hiddenNote(current.survey.id)}`, current.placed ? current.survey.id : undefined],
       ['Starts at', current.placed ? `${current.survey.start} = ${asciiName(current.at)}` : asciiName(current.problem)],
       ['Length', current.placed ? `${current.placed.stations.length} stations · legs ${current.placed.length.toFixed(1)} m${time}` : ''],
       ['Bearings', c ? `${c.declination >= 0 ? '+' : ''}${c.declination.toFixed(2)}° declination ${c.source === 'wmm' ? '(WMM2025)' : c.source === 'webtopo' ? '(WebTopo)' : '(none, local model)'}`
         + (c.convergence ? ` ${c.convergence >= 0 ? '+' : ''}${c.convergence.toFixed(2)}° convergence` : '') : '']);
-    if (current.placed) actions.push({ label: 'Show', primary: true, run: () => { infoCard.hidden = true; focusWebTopo(current); } });
+    if (current.placed) actions.push({ label: 'Go to', primary: true, run: () => { infoCard.hidden = true; focusWebTopo(current); } });
     actions.push({ label: current.placed ? 'Attach elsewhere…' : 'Attach…', primary: !current.placed, run: () => startWebtopoPick(current.survey.id) });
   }
   for (const p of webtopoPlacements) {
     if (p === current) continue;
-    rows.push([asciiName(p.survey.name), asciiName(p.placed ? `${p.survey.start} = ${p.at} · ${p.placed.stations.length} st. · ${p.placed.length.toFixed(0)} m` : p.problem)]);
+    rows.push([asciiName(p.survey.name), asciiName(p.placed ? `${p.survey.start} = ${p.at} · ${p.placed.stations.length} st. · ${p.placed.length.toFixed(0)} m${hiddenNote(p.survey.id)}` : p.problem), p.placed ? p.survey.id : undefined]);
     if (!p.placed && actions.length < 4) actions.push({ label: `Attach ${asciiName(p.survey.name)}…`, run: () => startWebtopoPick(p.survey.id) });
   }
-  showInfo('WebTopo surveys', rows.filter(([, value]) => value), actions);
-  if (focus && current?.placed) focusWebTopo(current);
+  if (webtopoPlacements.some(p => p.placed)) actions.push({ label: webtopoToggle.checked ? 'Hide all' : 'Show all', run: () => {
+    webtopoToggle.checked = !webtopoToggle.checked; webtopoToggle.dispatchEvent(new Event('change', { bubbles: true })); showWebTopo();
+  } });
+  const shown = rows.filter(([, value]) => value);
+  showInfo('WebTopo surveys', shown.map(([key, value]) => [key, value] as [string, string]), actions);
+  // Hide / Show beside each drawn survey.
+  Array.from(infoRows.children).forEach((row, i) => {
+    const id = shown[i]?.[2];
+    if (!id) return;
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'webtopo-eye'; button.textContent = hidden.has(id) ? 'Show' : 'Hide';
+    button.addEventListener('click', () => { setWebtopoHidden(id, !hidden.has(id)); refreshWebTopo(); showWebTopo(); });
+    row.querySelector('td')!.prepend(button);
+  });
+  if (focus && current?.placed && !hidden.has(current.survey.id)) focusWebTopo(current);
 }
 /** The view to a survey's current station (where the surveyors are). */
 function focusWebTopo(p: Placement) {
