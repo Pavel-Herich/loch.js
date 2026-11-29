@@ -28,6 +28,9 @@ import { FieldObjects } from './objects-ui';
 import { objectHeight, objectKind, ObjectStore } from './objects';
 import { looksLikeSJTSK, sjtskToWgs84, wgs84ToSJTSK } from './geo';
 import { drawLayers, LayerStore, readShapefileLayer, type PointLayer, readPointFileLayer } from './layers';
+import { LidarCandidates } from './candidates-ui';
+import { CANDIDATE_FILE } from './candidates';
+import { zipNames } from './zip';
 import { POINT_FORMATS, toCsv, toGeoJson, toGpx, toKml, toShapefile, type ExportPoint } from './formats';
 import { LayerBrowser } from './layers-ui';
 import { searchModel, type SearchResult } from './search';
@@ -314,8 +317,26 @@ const infoTitle = document.querySelector<HTMLElement>('#info-title')!;
 const infoRows = document.querySelector<HTMLElement>('#info-rows')!;
 const infoActions = document.querySelector<HTMLElement>('#info-actions')!;
 type InfoAction = { label: string; run: () => void; primary?: boolean };
-function showInfo(title: string, rows: [string, string][], actions: InfoAction[] = []) {
+/** Picture at the top of the card (a LiDAR candidate's profile); a tap shows it full size. */
+type InfoImage = { blob: Promise<Blob | undefined>; count: number; open: () => void };
+const infoImage = document.querySelector<HTMLButtonElement>('#info-image')!;
+let infoImageOpen: (() => void) | undefined, infoImageToken = 0;
+infoImage.addEventListener('click', () => infoImageOpen?.());
+function setInfoImage(image?: InfoImage) {
+  const picture = infoImage.querySelector('img')!, token = ++infoImageToken;
+  if (picture.src) URL.revokeObjectURL(picture.src);
+  picture.removeAttribute('src'); infoImage.hidden = true; infoImageOpen = image?.open;
+  // Longer cards (a candidate with its image and values) keep their buttons readable over the scrolled rows.
+  infoCard.classList.toggle('has-image', Boolean(image));
+  document.querySelector<HTMLElement>('#info-image-count')!.textContent = image && image.count > 1 ? `1 / ${image.count}` : '';
+  void image?.blob.then(blob => {
+    if (!blob || token !== infoImageToken) return;
+    picture.src = URL.createObjectURL(blob); infoImage.hidden = false;
+  });
+}
+function showInfo(title: string, rows: [string, string][], actions: InfoAction[] = [], image?: InfoImage) {
   infoTitle.textContent = title;
+  setInfoImage(image);
   infoActions.replaceChildren(...actions.map(action => {
     const button = document.createElement('button');
     button.type = 'button'; button.textContent = action.label; if (action.primary) button.className = 'primary';
@@ -383,6 +404,14 @@ function symbolAt(clientX: number, clientY: number, measuring = false): SymbolHi
       ['Note', object.note], ['Photos', object.photos.length ? String(object.photos.length) : ''],
     ], [{ label: 'Open', primary: true, run: () => { infoCard.hidden = true; fieldObjects.open(object); } },
       ...navigateActions({ name: object.title || object.name, east: position.east, north: position.north, z })]), false, undefined, object);
+  }
+  if (georeferenced) for (const { set, candidate } of lidarCandidates.drawable()) {
+    const z = lidarCandidates.heightOf(candidate, worldOrigin.z);
+    consider(candidate.east, candidate.north, z, candidate.name, () => {
+      const info = lidarCandidates.info(set, candidate, z);
+      showInfo(info.title, info.rows, [...info.actions, ...navigateActions({ name: info.title, east: candidate.east, north: candidate.north, z })],
+        info.image ? { blob: info.image, count: info.images, open: info.actions[0].run } : undefined);
+    }, false, undefined, candidate);
   }
   if (georeferenced && layersVisible.checked) for (const layer of pointLayers) {
     browsablePoints(layer).forEach((index, position) => {
@@ -2180,6 +2209,20 @@ const fieldObjects = new FieldObjects({
     select({ name: object.title, east: position.east, north: position.north, z: local.z + worldOrigin.z });
   },
 });
+/** Packages of LiDAR candidates from AnLidar: dots with ?, !, ✓ or ✕ to check in the field. */
+const lidarCandidates = new LidarCandidates({
+  getSymbols: symbolOptions, showSymbols,
+  getOrigin: () => hasModel && looksLikeSJTSK(worldOrigin.x, worldOrigin.y) ? worldOrigin : undefined,
+  heightAt: (east, north) => surfaceScene.heightAt(east, north),
+  onChange: () => invalidateView(),
+  announce: (text, error) => announce(text, error),
+  showPhotos: (photos, index) => fieldObjects.showPhotos(photos, index),
+  recordAt: (title, note, east, north, z) => {
+    infoCard.hidden = true;
+    const [latitude, longitude] = sjtskToWgs84(east, north, z);
+    fieldObjects.recordAt(title, note, { latitude, longitude, gpsAltitude: null, accuracy: 0, east: Math.round(east), north: Math.round(north), height: Math.round(z), heightSource: 'model', source: 'model' });
+  },
+});
 const deviceLocation = new DeviceLocation({
   scene,
   getModel: () => hasModel ? { origin: worldOrigin, box: activeBox } : undefined,
@@ -2650,6 +2693,13 @@ function openFiles(files: File[]) {
   // A Loch animation (.lxa, LochPresentation XML) goes to the animation editor.
   const animation = files.find(file => /\.(lxa|xml)$/i.test(file.name));
   if (animation) { void openAnimation(animation); return; }
+  // A ZIP with candidates.geojson is a package of LiDAR candidates from AnLidar.
+  const zip = files.find(file => /\.zip$/i.test(file.name));
+  if (zip && !files.some(file => /\.tiff?$/i.test(file.name) || modelFileFormat(file.name))) {
+    void zipNames(zip).then(names => names.includes(CANDIDATE_FILE)).catch(() => false)
+      .then(candidates => { if (candidates) void lidarCandidates.importFile(zip); else openTerrain(zip); });
+    return;
+  }
   // An elevation GeoTIFF (or the ZIP with it from ZBGIS) becomes the model's terrain.
   const tiff = files.find(file => /\.(tiff?|zip)$/i.test(file.name));
   if (tiff && !files.some(file => modelFileFormat(file.name))) { openTerrain(tiff); return; }
@@ -2664,6 +2714,7 @@ function openFiles(files: File[]) {
 }
 const layerStore = new LayerStore();
 const layerCanvas = document.querySelector<HTMLCanvasElement>('#layer-points')!;
+const candidateCanvas = document.querySelector<HTMLCanvasElement>('#candidate-points')!;
 const layersVisible = document.querySelector<HTMLInputElement>('#layers-visible')!;
 layersVisible.checked = true;
 layersVisible.addEventListener('change', invalidateView);
@@ -2857,6 +2908,7 @@ function drawOverlays(pixelRatio?: number, white = false) {
   centreline.updateLabels(camera, width, height, pixelRatio, white, extra, worldOrigin);
   fieldObjects.updateMarkers(camera, width, height);
   updateLayers();
+  lidarCandidates.draw(candidateCanvas, camera, width, height);
   measureCanvas.hidden = !measuring || (!measured.length && !surfaceLink);
   if (!measureCanvas.hidden) drawMeasure(measureCanvas, measured, surfaceLink, camera, width, height, worldOrigin);
 }
@@ -2962,7 +3014,7 @@ async function openAnimation(file: File) {
  * way to the view, those going off fade out over the first half, and one staying on changes its
  * opacity all the way.
  */
-for (const [key, id] of [['objects', '#objects-visible'], ['shp', '#layers-visible'], ['surface-nearest', '#surface-nearest']] as const) registerSceneControl({
+for (const [key, id] of [['objects', '#objects-visible'], ['shp', '#layers-visible'], ['candidates', '#candidates-visible'], ['surface-nearest', '#surface-nearest']] as const) registerSceneControl({
   key, capture: () => String(document.querySelector<HTMLInputElement>(id)!.checked),
   apply(value) {
     const box = document.querySelector<HTMLInputElement>(id)!, on = value === 'true';
@@ -3105,7 +3157,7 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
       main.style.cssText += `;position:absolute;left:0;top:0;width:${overlaySize.width}px;height:${overlaySize.height}px;flex:none;`;
       document.body.classList.toggle('image-white-background', white);
       setOverlayRatio(scale); drawOverlays(scale, white);
-      const composite = composeImage(rendered, [layerCanvas, stationLabelCanvas, measureCanvas], exportOverlays(overlaySize, white), overlaySize);
+      const composite = composeImage(rendered, [layerCanvas, candidateCanvas, stationLabelCanvas, measureCanvas], exportOverlays(overlaySize, white), overlaySize);
       restoreLayout();
       return await composite;
     } finally { rendered.width = 0; rendered.height = 0; restoreLayout(); }

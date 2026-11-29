@@ -169,8 +169,24 @@ export class FieldObjects {
     if (object) $<HTMLButtonElement>('#object-cancel').focus(); else $<HTMLInputElement>('#object-title').focus();
   }
 
+  /** New object at a given place (e.g. a LiDAR candidate), its name and note filled in; Use GPS still switches to the device. */
+  recordAt(title: string, note: string, position: FieldPosition, kind: ObjectKind = 'surface') {
+    this.openRecorder();
+    this.stopGps();
+    $<HTMLInputElement>('#object-title').value = removeDiacritics(title);
+    $<HTMLTextAreaElement>('#object-note').value = removeDiacritics(note);
+    this.position = position;
+    $<HTMLSelectElement>('#object-kind').value = kind;
+    $<HTMLElement>('#object-position').textContent = formatPosition(position, kind);
+    $<HTMLButtonElement>('#object-use-gps').hidden = false;
+    $<HTMLButtonElement>('#object-pick').disabled = !this.options.getOrigin();
+    this.updatePreview();
+  }
+
   private viewerPhotos: FieldPhoto[] = [];
   private viewerIndex = 0;
+  /** Full-size photo view with previous/next; also for the images of LiDAR candidates. */
+  showPhotos(photos: FieldPhoto[], index: number) { this.showPhoto(photos, index); }
   /** Full-size photo view with previous/next for objects with several photos. */
   private showPhoto(photos: FieldPhoto[], index: number) {
     this.viewerPhotos = photos; this.viewerIndex = index;
