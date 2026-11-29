@@ -34,7 +34,7 @@
   <div id="menu-panel">
   <button id="update-ready" type="button" hidden title="A new version is installed; reload the page to use it">New version · Reload</button><h1><button id="about-button" type="button" aria-label="About loch.js" aria-haspopup="dialog" aria-controls="about-dialog">loch.js</button></h1>
   <nav id="menus" aria-label="Main menu">
-    <details class="menu"><summary>File</summary><div class="menu-items"><button id="new" type="button">New</button><button id="open" type="button">Open…</button><button id="objects-open" type="button">Field objects…</button><button id="candidates-open" type="button">LiDAR candidates…</button><button id="layers-open" type="button">SHP files…</button><button id="import-tif" type="button">Import TIF…</button><button id="file-dmr-export" type="button" hidden>Export terrain to Therion</button><button id="file-dmr-lox" type="button" hidden>Save terrain as LOX…</button><hr/><button id="save-image" type="button" disabled>Save image…</button><button id="save-animation" type="button" disabled>Save animation (MP4)…</button><hr/><button id="export-open" type="button">Export points…</button><hr/><button id="model-forget" type="button">Forget saved model</button><button id="maps-forget" type="button">Forget saved maps</button></div></details>
+    <details class="menu"><summary>File</summary><div class="menu-items"><button id="new" type="button">New</button><button id="open" type="button">Open…</button><button id="objects-open" type="button">Field objects…</button><button id="webtopo-open" type="button">WebTopo survey…</button><button id="candidates-open" type="button">LiDAR candidates…</button><button id="layers-open" type="button">SHP files…</button><button id="import-tif" type="button">Import TIF…</button><button id="file-dmr-export" type="button" hidden>Export terrain to Therion</button><button id="file-dmr-lox" type="button" hidden>Save terrain as LOX…</button><hr/><button id="save-image" type="button" disabled>Save image…</button><button id="save-animation" type="button" disabled>Save animation (MP4)…</button><hr/><button id="export-open" type="button">Export points…</button><hr/><button id="model-forget" type="button">Forget saved model</button><button id="maps-forget" type="button">Forget saved maps</button></div></details>
     <details class="menu"><summary>Scene</summary><div class="menu-items">
       <details class="control-group"><summary>Visibility</summary><div class="group-items">
         <label><input id="bounding-box" type="checkbox" checked/> Bounding box</label>
@@ -45,6 +45,7 @@
         <label><input id="objects-visible" type="checkbox" checked/> Field objects</label>
         <label><input id="layers-visible" type="checkbox" checked/> SHP layers</label>
         <label><input id="candidates-visible" type="checkbox" checked/> LiDAR candidates</label>
+        <label><input id="webtopo-visible" type="checkbox" checked/> WebTopo survey</label>
       </div></details>
       <details class="control-group"><summary>Centreline</summary><div class="group-items">
         <label><input id="centreline-surface" type="checkbox"/> Surface</label>
