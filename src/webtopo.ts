@@ -7,39 +7,56 @@ import { decimalYear, magneticDeclination } from './geomag';
 import type { PositionLabel } from './station-labels';
 
 /*
- * WebTopo (https://pavel-herich.github.io/WebTopo/) runs on the same origin and publishes the
- * survey being measured under WEBTOPO_KEY after every shot: station positions relative to its
- * start station in metres (east, north, up) with magnetic bearings, leg and splay indices, the
- * survey date and the declination entered in WebTopo (null when not set).
+ * WebTopo (https://pavel-herich.github.io/WebTopo/) runs on the same origin and publishes its
+ * surveys under WEBTOPO_KEY after every shot: for each survey the station positions relative to
+ * its start station in metres (east, north, up) with magnetic bearings, leg and splay indices, the
+ * survey date and the declination entered in WebTopo (null when not set). `current` is the survey
+ * open in WebTopo. Version 1 carried just one survey.
  */
 export const WEBTOPO_KEY = 'webtopo.live';
-/** Model station chosen in loch.js for a WebTopo survey's start, by survey id. */
+/** Where each WebTopo survey starts, chosen in loch.js, by survey id: a model station or WEBTOPO_REF. */
 export const WEBTOPO_ATTACH_KEY = 'loch.js.webtopo-attach';
+/** Prefix of an attachment to a station of another WebTopo survey: webtopo:<survey id>:<station>. */
+export const WEBTOPO_REF = 'webtopo:';
 
 export type WebTopoSurvey = {
   id: string; name: string; date: string; decl: number | null; start: string; attach: string; cur: string; modified: number;
   stations: [string, number, number, number][]; legs: [number, number][]; splays: [number, number, number, number][];
 };
+export type WebTopoData = { current: string; surveys: WebTopoSurvey[] };
 
 const finite = (...values: unknown[]) => values.every(value => typeof value === 'number' && Number.isFinite(value));
+const text = (value: unknown) => typeof value === 'string' ? value : '';
+/** Survey names compared without case, diacritics and surrounding spaces. */
+export const sameName = (a: string, b: string) => {
+  const n = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+  return n(a) === n(b);
+};
 
-export function parseWebTopo(text: string | null | undefined): WebTopoSurvey | undefined {
-  if (!text) return undefined;
-  let data: Record<string, unknown>;
-  try { data = JSON.parse(text); } catch { return undefined; }
-  if (!data || data.app !== 'WebTopo' || data.v !== 1 || typeof data.id !== 'string') return undefined;
+function parseSurvey(data: Record<string, unknown>): WebTopoSurvey | undefined {
+  if (!data || typeof data.id !== 'string') return undefined;
   const stations = Array.isArray(data.stations) ? data.stations.filter((s): s is [string, number, number, number] =>
     Array.isArray(s) && typeof s[0] === 'string' && finite(s[1], s[2], s[3])) : [];
-  const legs = Array.isArray(data.legs) ? data.legs.filter((l): l is [number, number] =>
-    Array.isArray(l) && Number.isInteger(l[0]) && Number.isInteger(l[1]) && l[0] < stations.length && l[1] < stations.length && l[0] >= 0 && l[1] >= 0) : [];
+  const index = (i: unknown) => Number.isInteger(i) && (i as number) >= 0 && (i as number) < stations.length;
+  const legs = Array.isArray(data.legs) ? data.legs.filter((l): l is [number, number] => Array.isArray(l) && index(l[0]) && index(l[1])) : [];
   const splays = Array.isArray(data.splays) ? data.splays.filter((s): s is [number, number, number, number] =>
-    Array.isArray(s) && Number.isInteger(s[0]) && s[0] >= 0 && s[0] < stations.length && finite(s[1], s[2], s[3])) : [];
-  const text_ = (value: unknown) => typeof value === 'string' ? value : '';
+    Array.isArray(s) && index(s[0]) && finite(s[1], s[2], s[3])) : [];
   return {
-    id: data.id, name: text_(data.name), date: text_(data.date), decl: finite(data.decl) ? data.decl as number : null,
-    start: text_(data.start), attach: text_(data.attach).trim(), cur: text_(data.cur), modified: finite(data.modified) ? data.modified as number : 0,
+    id: data.id, name: text(data.name), date: text(data.date), decl: finite(data.decl) ? data.decl as number : null,
+    start: text(data.start), attach: text(data.attach).trim(), cur: text(data.cur), modified: finite(data.modified) ? data.modified as number : 0,
     stations, legs, splays,
   };
+}
+
+export function parseWebTopo(json: string | null | undefined): WebTopoData | undefined {
+  if (!json) return undefined;
+  let data: Record<string, unknown>;
+  try { data = JSON.parse(json); } catch { return undefined; }
+  if (!data || data.app !== 'WebTopo') return undefined;
+  if (data.v === 1) { const survey = parseSurvey(data); return survey ? { current: survey.id, surveys: [survey] } : undefined; }
+  if (data.v !== 2 || !Array.isArray(data.surveys)) return undefined;
+  const surveys = data.surveys.map(parseSurvey).filter((s): s is WebTopoSurvey => !!s);
+  return { current: text(data.current), surveys };
 }
 
 /**
@@ -111,43 +128,119 @@ export function placeSurvey(survey: WebTopoSurvey, at: Point, rotation: number):
   return { stations: survey.stations.map(([name], i) => ({ name, position: positions[i] })), legs, splays, length };
 }
 
-const COLOR = 0xff4fd8;
+export type Placement = {
+  survey: WebTopoSurvey;
+  /** The attachment used: chosen in loch.js, else entered in WebTopo. */
+  reference: string;
+  /** Where it starts, for people: a model station or "3 in <WebTopo survey>". */
+  at: string;
+  correction?: BearingCorrection; placed?: PlacedSurvey;
+  /** Why it is not drawn. */
+  problem: string;
+};
 
-/** The WebTopo survey in the scene: legs, splays and station dots, drawn through the walls. */
+/**
+ * Places every survey that has an attachment: at a model station, or at a station of another
+ * WebTopo survey once that one is placed ("webtopo:<id>:<station>" from a tap, or "3@<survey name>"
+ * typed in WebTopo when no model station has that name), so a day's survey can continue another.
+ */
+export function placeAll(surveys: readonly WebTopoSurvey[], stations: readonly Station[], attachments: Record<string, string>): Placement[] {
+  const list: Placement[] = surveys.map(survey => ({ survey, reference: (attachments[survey.id] || survey.attach || '').trim(), at: '', problem: '' }));
+  type Found = { position: Point; at: string } | { wait: Placement } | { problem: string };
+  const stationOf = (target: Placement, name: string): Found => {
+    if (!target.placed) return { wait: target };
+    const station = target.placed.stations.find(s => s.name === name);
+    return station ? { position: station.position, at: `${name} in ${target.survey.name}` } : { problem: `Station ${name} is not in WebTopo survey ${target.survey.name}.` };
+  };
+  const resolve = (p: Placement): Found => {
+    const r = p.reference;
+    if (r.startsWith(WEBTOPO_REF)) {
+      const [id, ...rest] = r.slice(WEBTOPO_REF.length).split(':');
+      const target = list.find(x => x.survey.id === id && x !== p);
+      return target ? stationOf(target, rest.join(':')) : { problem: 'The WebTopo survey it was attached to is gone.' };
+    }
+    const found = findStation(stations, r);
+    if (found.station) return { position: found.station.position, at: stationReference(found.station) };
+    const [name, path] = r.split('@');
+    if (path && !found.matches) {
+      const targets = list.filter(x => x !== p && sameName(x.survey.name, path));
+      if (targets.length === 1) return stationOf(targets[0], name);
+    }
+    return { problem: found.matches > 1 ? `${r} is in ${found.matches} places, add @survey.` : `Station ${r} is not in this model.` };
+  };
+  for (let pass = 0; pass <= list.length; pass++) {
+    let progress = false;
+    for (const p of list) {
+      if (p.placed || !p.reference) continue;
+      const found = resolve(p);
+      if (!('position' in found)) continue;
+      p.at = found.at;
+      p.correction = bearingCorrection(found.position, p.survey.date, p.survey.decl);
+      p.placed = placeSurvey(p.survey, found.position, p.correction.rotation);
+      progress = true;
+    }
+    if (!progress) break;
+  }
+  for (const p of list) {
+    if (p.placed) continue;
+    if (!p.reference) { p.problem = 'Not attached yet.'; continue; }
+    const found = resolve(p);
+    p.problem = 'problem' in found ? found.problem : 'wait' in found ? `Waits for WebTopo survey ${found.wait.survey.name}, which is not placed.` : '';
+  }
+  return list;
+}
+
+const CURRENT = 0xff4fd8, OTHER = 0xc690ff;
+export type WebTopoStation = { surveyId: string; surveyName: string; name: string; position: Point };
+
+/** The WebTopo surveys in the scene: legs, splays and station dots, drawn through the walls. */
 export class WebTopoOverlay {
   readonly group = new THREE.Group();
-  private placed: PlacedSurvey | undefined;
-  constructor(parent: THREE.Object3D) { this.group.name = 'WebTopo survey'; this.group.renderOrder = 10; parent.add(this.group); }
+  private shown: Placement[] = [];
+  private current = '';
+  constructor(parent: THREE.Object3D) { this.group.name = 'WebTopo surveys'; this.group.renderOrder = 10; parent.add(this.group); }
 
-  get survey() { return this.placed; }
+  /** Placed surveys, the one open in WebTopo first. */
+  get placements() { return this.shown; }
 
-  set(placed: PlacedSurvey | undefined, origin: THREE.Vector3) {
-    this.clear(); this.placed = placed;
-    if (!placed) return;
-    const segments = (pairs: [Point, Point][]) => {
-      const positions = new Float32Array(pairs.length * 6);
-      pairs.forEach(([a, b], i) => positions.set([a[0] - origin.x, a[1] - origin.y, a[2] - origin.z, b[0] - origin.x, b[1] - origin.y, b[2] - origin.z], i * 6));
-      const geometry = new THREE.BufferGeometry(); geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      return geometry;
-    };
+  set(placements: readonly Placement[], current: string, origin: THREE.Vector3) {
+    this.clear();
+    this.current = current;
+    this.shown = placements.filter(p => p.placed).sort((a, b) => Number(b.survey.id === current) - Number(a.survey.id === current));
+    const local = (p: Point) => [p[0] - origin.x, p[1] - origin.y, p[2] - origin.z];
     const add = (object: THREE.Object3D) => { object.renderOrder = 10; object.frustumCulled = false; this.group.add(object); };
-    if (placed.splays.length) add(new THREE.LineSegments(segments(placed.splays), new THREE.LineBasicMaterial({ color: COLOR, transparent: true, opacity: .45, depthTest: false, toneMapped: false })));
-    if (placed.legs.length) add(new THREE.LineSegments(segments(placed.legs), new THREE.LineBasicMaterial({ color: COLOR, depthTest: false, toneMapped: false })));
-    const dots = new Float32Array(placed.stations.length * 3);
-    placed.stations.forEach(({ position: p }, i) => dots.set([p[0] - origin.x, p[1] - origin.y, p[2] - origin.z], i * 3));
-    const geometry = new THREE.BufferGeometry(); geometry.setAttribute('position', new THREE.BufferAttribute(dots, 3));
-    add(new THREE.Points(geometry, new THREE.PointsMaterial({ color: COLOR, size: 6, sizeAttenuation: false, depthTest: false, toneMapped: false })));
+    const geometry = (points: Point[]) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(points.flatMap(local)), 3));
+      return g;
+    };
+    for (const own of [true, false]) {
+      const parts = this.shown.filter(p => (p.survey.id === current) === own).map(p => p.placed!);
+      if (!parts.length) continue;
+      const color = own ? CURRENT : OTHER;
+      const splays = parts.flatMap(p => p.splays.flat()), legs = parts.flatMap(p => p.legs.flat()), dots = parts.flatMap(p => p.stations.map(s => s.position));
+      if (splays.length) add(new THREE.LineSegments(geometry(splays), new THREE.LineBasicMaterial({ color, transparent: true, opacity: .45, depthTest: false, toneMapped: false })));
+      if (legs.length) add(new THREE.LineSegments(geometry(legs), new THREE.LineBasicMaterial({ color, depthTest: false, toneMapped: false })));
+      if (dots.length) add(new THREE.Points(geometry(dots), new THREE.PointsMaterial({ color, size: own ? 6 : 5, sizeAttenuation: false, depthTest: false, toneMapped: false })));
+    }
   }
 
-  /** Station names for the label layer (file coordinates). */
+  /** Every drawn WebTopo station, for tapping. */
+  stations(): WebTopoStation[] {
+    return this.shown.flatMap(p => p.placed!.stations.map(({ name, position }) => ({ surveyId: p.survey.id, surveyName: p.survey.name, name, position })));
+  }
+
+  /** Station names of the survey open in WebTopo; the other surveys only their name at their start. */
   labels(): PositionLabel[] {
-    return this.group.visible && this.placed ? this.placed.stations.map(({ name, position }) => ({ name, position })) : [];
+    if (!this.group.visible) return [];
+    return this.shown.flatMap(p => p.survey.id === this.current ? p.placed!.stations.map(({ name, position }) => ({ name, position }))
+      : p.placed!.stations.slice(0, 1).map(({ position }) => ({ name: p.survey.name.normalize('NFD').replace(/[̀-ͯ]/g, ''), position })));
   }
 
   clear() {
     for (const object of [...this.group.children] as (THREE.LineSegments | THREE.Points)[]) {
       this.group.remove(object); object.geometry.dispose(); (object.material as THREE.Material).dispose();
     }
-    this.placed = undefined;
+    this.shown = [];
   }
 }

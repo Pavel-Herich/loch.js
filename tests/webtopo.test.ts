@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { bearingCorrection, findStation, parseWebTopo, placeSurvey, stationReference } from '../src/webtopo';
+import { bearingCorrection, findStation, parseWebTopo, placeAll, placeSurvey, sameName, stationReference, WEBTOPO_REF, type WebTopoSurvey } from '../src/webtopo';
 import { magneticDeclination } from '../src/geomag';
 import { sjtskToWgs84 } from '../src/geo';
 import type { Station } from '../src/lox-stations';
@@ -17,14 +17,17 @@ const A: Point = [-380000, -1205000, 700];
 
 describe('WebTopo survey in the model', () => {
   it('reads what WebTopo publishes and ignores anything else', () => {
-    const survey = parseWebTopo(live)!;
+    const data = parseWebTopo(live)!, survey = data.surveys[0];
+    expect(data.current).toBe(survey.id);
     expect(survey.stations.map(s => s[0])).toEqual(['1', '2', '3']);
     expect(survey.legs).toEqual([[0, 1], [1, 2]]);
     expect(survey.decl).toBe(6);
     expect(parseWebTopo('{"app":"Other"}')).toBeUndefined();
     expect(parseWebTopo('not json')).toBeUndefined();
     expect(parseWebTopo(null)).toBeUndefined();
-    expect(parseWebTopo(JSON.stringify({ app: 'WebTopo', v: 1, id: 'x', stations: [['1', 0, 0, 0]], legs: [[0, 5]], splays: [] }))!.legs).toEqual([]);
+    expect(parseWebTopo(JSON.stringify({ app: 'WebTopo', v: 1, id: 'x', stations: [['1', 0, 0, 0]], legs: [[0, 5]], splays: [] }))!.surveys[0].legs).toEqual([]);
+    const two = parseWebTopo(JSON.stringify({ app: 'WebTopo', v: 2, current: 'b', surveys: [JSON.parse(live), { ...JSON.parse(live), id: 'b' }, { bad: 1 }] }))!;
+    expect(two.current).toBe('b'); expect(two.surveys.map(s => s.id)).toEqual([survey.id, 'b']);
   });
 
   it('finds the model station by number, survey or full Therion name', () => {
@@ -54,7 +57,7 @@ describe('WebTopo survey in the model', () => {
   });
 
   it('places the stations from the attachment station', () => {
-    const survey = parseWebTopo(live)!, c = bearingCorrection(A, survey.date, survey.decl);
+    const survey = parseWebTopo(live)!.surveys[0], c = bearingCorrection(A, survey.date, survey.decl);
     const placed = placeSurvey(survey, A, c.rotation), r = c.rotation * Math.PI / 180;
     const [p1, p2, p3] = placed.stations.map(s => s.position);
     expect(p1).toEqual(A);
@@ -70,5 +73,35 @@ describe('WebTopo survey in the model', () => {
     expect(from).toEqual(A);
     expect(Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])).toBeCloseTo(2, 2);
     expect(Math.atan2(to[0] - from[0], to[1] - from[1]) * 180 / Math.PI + 360).toBeCloseTo(270 + c.rotation, 1);
+  });
+
+  it('places several surveys, also one continuing from a station of another WebTopo survey', () => {
+    const base = parseWebTopo(live)!.surveys[0];
+    const s = (id: string, name: string, attach: string): WebTopoSurvey => ({ ...base, id, name, attach });
+    const model = [station('C', 'hlavna', 'hlavna.jaskyna', A)];
+    const surveys = [
+      s('e', 'Piaty', '1@Druhý deň'),          // waits for the second day, placed in a later pass
+      s('a', 'Prvý deň', 'C@hlavna'),
+      s('b', 'Druhý deň', '3@prvy den'),       // WebTopo name without diacritics and case
+      s('c', 'Tretí', ''),                     // attached in loch.js by a tap on station 2 of the first day
+      s('d', 'Zlý', 'X@hlavna'),
+      s('f', 'Kruh 1', '1@Kruh 2'), s('g', 'Kruh 2', '1@Kruh 1'),
+    ];
+    const placed = placeAll(surveys, model, { c: `${WEBTOPO_REF}a:2` });
+    const by = (id: string) => placed.find(p => p.survey.id === id)!;
+    const first = by('a').placed!;
+    expect(by('a').at).toBe('C@hlavna.jaskyna');
+    expect(by('b').at).toBe('3 in Prvý deň');
+    expect(by('b').placed!.stations[0].position).toEqual(first.stations[2].position);
+    expect(by('c').placed!.stations[0].position).toEqual(first.stations[1].position);
+    expect(by('e').placed!.stations[0].position).toEqual(by('b').placed!.stations[0].position);
+    expect(by('d').problem).toBe('Station X@hlavna is not in this model.');
+    expect(by('f').placed).toBeUndefined();
+    expect(by('f').problem).toMatch(/Waits for WebTopo survey Kruh 2/);
+    expect(placeAll([s('x', 'Nič', '')], model, {})[0].problem).toBe('Not attached yet.');
+    expect(placeAll([s('x', 'Preč', '')], model, { x: `${WEBTOPO_REF}zz:1` })[0].problem).toMatch(/gone/);
+    // a model station of that name wins over a WebTopo survey of the same name
+    expect(placeAll([s('a', 'hlavna', 'C@hlavna'), s('b', 'B', 'C@hlavna')], model, {})[1].at).toBe('C@hlavna.jaskyna');
+    expect(sameName('  Druhý DEŇ ', 'druhy den')).toBe(true);
   });
 });

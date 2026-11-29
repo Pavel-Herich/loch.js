@@ -66,7 +66,7 @@ import { readPresentationXml } from './presentation-file';
 import { AnimationWakeLock } from './screen-wake-lock';
 import { setOverlayRatio } from './overlay-ratio';
 import type { PositionLabel } from './station-labels';
-import { bearingCorrection, findStation, parseWebTopo, placeSurvey, stationReference, WEBTOPO_ATTACH_KEY, WEBTOPO_KEY, WebTopoOverlay, type BearingCorrection, type WebTopoSurvey } from './webtopo';
+import { parseWebTopo, placeAll, stationReference, WEBTOPO_ATTACH_KEY, WEBTOPO_KEY, WEBTOPO_REF, WebTopoOverlay, type Placement, type WebTopoData } from './webtopo';
 import { removeDiacritics } from './objects';
 import './style.css';
 
@@ -224,14 +224,15 @@ initializeSurfaceControls(surfaceScene);
 const centreline = new CentrelineScene(lines, invalidateView, document.querySelector<HTMLCanvasElement>('#station-labels')!);
 initializeCentrelineControls(centreline);
 /*
- * WebTopo: the survey being measured on this phone (WebTopo on the same origin) drawn in the model
- * from the station it starts at. It follows every new shot (storage event) and each return to loch.js.
+ * WebTopo: the surveys measured on this phone (WebTopo on the same origin) drawn in the model, each
+ * from the station it starts at. They follow every new shot (storage event) and each return to loch.js.
  */
 const webtopoOverlay = new WebTopoOverlay(scene);
 const webtopoToggle = document.querySelector<HTMLInputElement>('#webtopo-visible')!;
-let webtopoSurvey: WebTopoSurvey | undefined, webtopoCorrection: BearingCorrection | undefined, webtopoAt = '', webtopoProblem = '';
+let webtopoData: WebTopoData | undefined, webtopoPlacements: Placement[] = [];
 let webtopoShowWanted = new URLSearchParams(location.search).has('webtopo');
-let webtopoPick = false, webtopoPickDown: { x: number; y: number } | undefined;
+let webtopoPick: string | undefined, webtopoPickDown: { x: number; y: number } | undefined;
+const asciiName = (name: string) => removeDiacritics(name);
 function webtopoAttachments(): Record<string, string> {
   try { return JSON.parse(localStorage.getItem(WEBTOPO_ATTACH_KEY) || '{}') ?? {}; } catch { return {}; }
 }
@@ -240,71 +241,75 @@ function setWebtopoAttachment(id: string, reference: string | undefined) {
   if (reference) all[id] = reference; else delete all[id];
   try { localStorage.setItem(WEBTOPO_ATTACH_KEY, JSON.stringify(all)); } catch { /* Storage full. */ }
 }
+/** Surveys worth listing: with shots, or the one open in WebTopo. */
+function webtopoListed() {
+  return (webtopoData?.surveys ?? []).filter(s => s.stations.length > 1 || s.splays.length || s.id === webtopoData?.current);
+}
 function refreshWebTopo() {
-  let text: string | null = null;
-  try { text = localStorage.getItem(WEBTOPO_KEY); } catch { /* No storage. */ }
-  webtopoSurvey = parseWebTopo(text);
-  webtopoCorrection = undefined; webtopoAt = ''; webtopoProblem = '';
-  let placed;
-  if (!webtopoSurvey) webtopoProblem = 'No WebTopo survey on this device yet. Measure in WebTopo (pavel-herich.github.io/WebTopo) and it appears here.';
-  else if (!hasModel || !centreline.stationDetails.length) webtopoProblem = 'Open the cave model first.';
-  else {
-    const reference = webtopoAttachments()[webtopoSurvey.id] || webtopoSurvey.attach;
-    const found = reference ? findStation(centreline.stationDetails, reference) : { matches: 0 };
-    if (!reference) webtopoProblem = 'Not attached yet: choose the model station where the survey starts.';
-    else if (!found.station) webtopoProblem = found.matches > 1 ? `${reference} is in ${found.matches} places, add @survey.` : `Station ${reference} is not in this model.`;
-    else {
-      webtopoAt = stationReference(found.station);
-      webtopoCorrection = bearingCorrection(found.station.position, webtopoSurvey.date, webtopoSurvey.decl);
-      placed = placeSurvey(webtopoSurvey, found.station.position, webtopoCorrection.rotation);
-    }
-  }
-  webtopoOverlay.set(placed, worldOrigin);
+  let json: string | null = null;
+  try { json = localStorage.getItem(WEBTOPO_KEY); } catch { /* No storage. */ }
+  webtopoData = parseWebTopo(json);
+  webtopoPlacements = hasModel && centreline.stationDetails.length ? placeAll(webtopoListed(), centreline.stationDetails, webtopoAttachments()) : [];
+  webtopoOverlay.set(webtopoPlacements, webtopoData?.current ?? '', worldOrigin);
   webtopoOverlay.group.visible = webtopoToggle.checked;
   invalidateView();
   if (webtopoShowWanted && hasModel) { webtopoShowWanted = false; showWebTopo(true); }
-  else if (!infoCard.hidden && infoTitle.textContent === 'WebTopo survey') showWebTopo();
+  else if (!infoCard.hidden && infoTitle.textContent === 'WebTopo surveys') showWebTopo();
 }
+const webtopoCurrent = () => webtopoPlacements.find(p => p.survey.id === webtopoData?.current);
+/** One card for all surveys: the one open in WebTopo in detail, the others one row each. */
 function showWebTopo(focus = false) {
-  const survey = webtopoSurvey, placed = webtopoOverlay.survey, c = webtopoCorrection;
-  const rows: [string, string][] = survey ? [
-    ['Survey', removeDiacritics(survey.name)], ['Date', survey.date],
-    ['Stations', placed ? `${placed.stations.length} · legs ${placed.length.toFixed(1)} m` : String(survey.stations.length)],
-    ['Starts at', `${survey.start}${webtopoAt ? ` = ${webtopoAt}` : ''}`],
-    ['Declination', c ? `${c.declination.toFixed(2)}° ${c.source === 'wmm' ? '(WMM2025, place and date)' : c.source === 'webtopo' ? '(from WebTopo)' : '(none: local model)'}` : ''],
-    ['Convergence', c?.convergence ? `${c.convergence.toFixed(2)}°` : ''],
-    ['Updated', survey.modified ? new Date(survey.modified).toLocaleTimeString() : ''],
-  ] : [];
-  if (webtopoProblem) rows.push(['Note', webtopoProblem]);
-  const actions: InfoAction[] = [];
-  if (placed) actions.push({ label: 'Show', primary: true, run: focusWebTopo });
-  if (survey && hasModel && centreline.stationDetails.length) actions.push({ label: webtopoAt ? 'Attach elsewhere…' : 'Attach to station…', primary: !webtopoAt, run: startWebtopoPick });
-  if (survey && webtopoAttachments()[survey.id]) actions.push({ label: 'Detach', run: () => { setWebtopoAttachment(survey.id, undefined); refreshWebTopo(); showWebTopo(); } });
-  showInfo('WebTopo survey', rows, actions);
-  if (focus && placed) focusWebTopo();
+  const rows: [string, string][] = [], actions: InfoAction[] = [];
+  const listed = webtopoListed();
+  if (!webtopoData || !listed.length) rows.push(['Note', 'No WebTopo survey on this device yet. Measure in WebTopo (pavel-herich.github.io/WebTopo) on this phone and it appears here.']);
+  else if (!hasModel || !centreline.stationDetails.length) rows.push(['Note', 'Open the cave model first.']);
+  const current = webtopoCurrent();
+  if (current) {
+    const c = current.correction;
+    const time = current.survey.modified ? ` · ${new Date(current.survey.modified).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    rows.push(['Open in WebTopo', `${asciiName(current.survey.name)} · ${current.survey.date}`],
+      ['Starts at', current.placed ? `${current.survey.start} = ${asciiName(current.at)}` : asciiName(current.problem)],
+      ['Length', current.placed ? `${current.placed.stations.length} stations · legs ${current.placed.length.toFixed(1)} m${time}` : ''],
+      ['Bearings', c ? `${c.declination >= 0 ? '+' : ''}${c.declination.toFixed(2)}° declination ${c.source === 'wmm' ? '(WMM2025)' : c.source === 'webtopo' ? '(WebTopo)' : '(none, local model)'}`
+        + (c.convergence ? ` ${c.convergence >= 0 ? '+' : ''}${c.convergence.toFixed(2)}° convergence` : '') : '']);
+    if (current.placed) actions.push({ label: 'Show', primary: true, run: () => { infoCard.hidden = true; focusWebTopo(current); } });
+    actions.push({ label: current.placed ? 'Attach elsewhere…' : 'Attach…', primary: !current.placed, run: () => startWebtopoPick(current.survey.id) });
+  }
+  for (const p of webtopoPlacements) {
+    if (p === current) continue;
+    rows.push([asciiName(p.survey.name), asciiName(p.placed ? `${p.survey.start} = ${p.at} · ${p.placed.stations.length} st. · ${p.placed.length.toFixed(0)} m` : p.problem)]);
+    if (!p.placed && actions.length < 4) actions.push({ label: `Attach ${asciiName(p.survey.name)}…`, run: () => startWebtopoPick(p.survey.id) });
+  }
+  showInfo('WebTopo surveys', rows.filter(([, value]) => value), actions);
+  if (focus && current?.placed) focusWebTopo(current);
 }
-/** The view to WebTopo's current station (where the surveyors are). */
-function focusWebTopo() {
-  const placed = webtopoOverlay.survey;
-  if (!placed?.stations.length) return;
-  const [east, north, z] = (placed.stations.find(station => station.name === webtopoSurvey?.cur) ?? placed.stations[placed.stations.length - 1]).position;
+/** The view to a survey's current station (where the surveyors are). */
+function focusWebTopo(p: Placement) {
+  if (!p.placed?.stations.length) return;
+  const [east, north, z] = (p.placed.stations.find(station => station.name === p.survey.cur) ?? p.placed.stations[p.placed.stations.length - 1]).position;
   focusOn(new THREE.Vector3(east - worldOrigin.x, north - worldOrigin.y, z - worldOrigin.z));
 }
-function startWebtopoPick() {
-  infoCard.hidden = true; webtopoPick = true;
-  pivotHint.textContent = `Tap the model station where WebTopo station ${webtopoSurvey?.start ?? ''} is · Esc cancels`; pivotHint.hidden = false;
+function startWebtopoPick(id: string) {
+  const survey = webtopoData?.surveys.find(s => s.id === id);
+  if (!survey) return;
+  infoCard.hidden = true; webtopoPick = id;
+  pivotHint.textContent = `${asciiName(survey.name)}: tap the station where WebTopo station ${survey.start} is (model or another WebTopo survey) · Esc cancels`;
+  pivotHint.hidden = false;
 }
-function endWebtopoPick() { webtopoPick = false; pivotHint.hidden = true; }
-/** Nearest model station on the screen within 28 px. */
-function stationNear(clientX: number, clientY: number) {
+function endWebtopoPick() { webtopoPick = undefined; pivotHint.hidden = true; }
+/** Nearest model or WebTopo station on the screen within 28 px; never one of the survey being attached. */
+function stationNear(clientX: number, clientY: number, except: string) {
   const rect = canvas.getBoundingClientRect(), point = new THREE.Vector3();
-  let best: Station | undefined, bestDistance = 28;
-  for (const station of centreline.stationDetails) {
-    if (temporaryStation(station)) continue;
-    point.set(station.position[0] - worldOrigin.x, station.position[1] - worldOrigin.y, station.position[2] - worldOrigin.z).project(camera);
-    if (point.z < -1 || point.z > 1) continue;
+  let best: string | undefined, bestDistance = 28;
+  const consider = (position: Point, reference: string) => {
+    point.set(position[0] - worldOrigin.x, position[1] - worldOrigin.y, position[2] - worldOrigin.z).project(camera);
+    if (point.z < -1 || point.z > 1) return;
     const distance = Math.hypot(rect.left + (point.x + 1) / 2 * rect.width - clientX, rect.top + (1 - point.y) / 2 * rect.height - clientY);
-    if (distance < bestDistance) { bestDistance = distance; best = station; }
+    if (distance < bestDistance) { bestDistance = distance; best = reference; }
+  };
+  for (const station of centreline.stationDetails) if (!temporaryStation(station)) consider(station.position, stationReference(station));
+  if (webtopoToggle.checked) for (const station of webtopoOverlay.stations()) {
+    if (station.surveyId !== except) consider(station.position, `${WEBTOPO_REF}${station.surveyId}:${station.name}`);
   }
   return best;
 }
@@ -314,11 +319,14 @@ canvas.addEventListener('click', event => {
   event.stopImmediatePropagation();
   // A drag turns the view; only a tap picks.
   if (webtopoPickDown && Math.hypot(event.clientX - webtopoPickDown.x, event.clientY - webtopoPickDown.y) > 6) return;
-  const station = stationNear(event.clientX, event.clientY);
-  if (!station || !webtopoSurvey) { pivotHint.textContent = 'No station there. Tap a centreline station · Esc cancels'; return; }
+  const id = webtopoPick, reference = stationNear(event.clientX, event.clientY, id);
+  if (!reference) { pivotHint.textContent = 'No station there. Tap a centreline or WebTopo station · Esc cancels'; return; }
   endWebtopoPick();
-  setWebtopoAttachment(webtopoSurvey.id, stationReference(station));
-  refreshWebTopo(); showWebTopo(true);
+  setWebtopoAttachment(id, reference);
+  refreshWebTopo();
+  const placed = webtopoPlacements.find(p => p.survey.id === id);
+  if (placed?.placed) { announce(`${asciiName(placed.survey.name)}: ${placed.survey.start} = ${asciiName(placed.at)}`); focusWebTopo(placed); }
+  else showWebTopo();
 }, { capture: true });
 document.addEventListener('keydown', event => { if (webtopoPick && event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); endWebtopoPick(); } }, { capture: true });
 webtopoToggle.addEventListener('change', () => { webtopoOverlay.group.visible = webtopoToggle.checked; invalidateView(); });
@@ -489,10 +497,12 @@ function symbolAt(clientX: number, clientY: number, measuring = false): SymbolHi
     const [east, north, z] = station.position;
     consider(east, north, z, `${station.name}@${station.survey}`, () => undefined);
   }
-  if (webtopoToggle.checked && webtopoOverlay.survey) for (const { name, position: [east, north, z] } of webtopoOverlay.survey.stations) {
-    consider(east, north, z, `WebTopo ${name}`, () => showInfo(`WebTopo ${name}`, [
-      ['Survey', removeDiacritics(webtopoSurvey?.name ?? '')], ['Altitude', `${z.toFixed(1)} m`], ['x  y', `${east.toFixed(1)}  ${north.toFixed(1)}`],
-    ], [{ label: 'WebTopo survey', run: () => showWebTopo() }, ...navigateActions({ name: `WebTopo ${name}`, east, north, z })]));
+  if (webtopoToggle.checked) for (const { surveyId, surveyName, name, position: [east, north, z] } of webtopoOverlay.stations()) {
+    const title = `${name} · ${asciiName(surveyName)}`;
+    consider(east, north, z, title, () => showInfo(title, [
+      ['WebTopo survey', asciiName(surveyName)], ['Station', name], ['Altitude', `${z.toFixed(1)} m`], ['x  y', `${east.toFixed(1)}  ${north.toFixed(1)}`],
+    ], [{ label: 'Attach this survey elsewhere…', run: () => startWebtopoPick(surveyId) }, { label: 'All WebTopo surveys', run: () => showWebTopo() },
+      ...navigateActions({ name: title, east, north, z })]));
   }
   if (!symbols.visible) return best;
   if (lines.visible) for (const station of centreline.stationDetails) {
