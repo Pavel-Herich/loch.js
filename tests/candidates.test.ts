@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { keepFieldStatus, parseCandidates, readCandidatePackage, shortName, statusCsv, statusOf, CANDIDATE_FILE } from '../src/candidates';
-import { createZip, readZip, zipNames } from '../src/zip';
+import { holdsCandidates, keepFieldStatus, parseCandidates, readCandidatePackage, shortName, statusCsv, statusOf, CANDIDATE_FILE } from '../src/candidates';
+import { createZip, zipDirectory, zipEntry, zipNames } from '../src/zip';
 
 const geojson = (extra: Record<string, unknown> = {}) => JSON.stringify({
   type: 'FeatureCollection', name: 'zavrtova', crs: { type: 'name', properties: { name: 'urn:ogc:def:crs:EPSG::5514' } },
@@ -56,13 +56,46 @@ describe('LiDAR candidates from AnLidar', () => {
     expect(statusCsv([again]).split('\r\n')[2]).toBe('zavrtova;zavrtova_Z1;tilted_sinkhole;excluded;excluded;2026-11-30T08:00:00.000Z;-379899.81;-1203756.75;1658.11');
   });
 
+  it('finds the package inside a whole AnLidar export (folder, .th, point clouds, *_loch.zip)', async () => {
+    const inner = new Uint8Array(await (await pack()).arrayBuffer());
+    const cloud = new Uint8Array(3_000_000).fill(7);
+    const whole = createZip([
+      { name: 'zavrtova/zavrtova.th', data: new TextEncoder().encode('survey zavrtova') },
+      { name: 'zavrtova/zavrtova_12/zavrtova_12.laz', data: cloud },
+      { name: 'zavrtova/zavrtova_loch.zip', data: inner },
+    ]);
+    const file = Object.assign(new Blob([await whole.arrayBuffer()]), { name: 'zavrtova.zip' });
+    expect(holdsCandidates(await zipNames(file))).toBe(true);
+    const { set, images } = await readCandidatePackage(file);
+    expect(set.name).toBe('zavrtova');
+    expect(set.candidates).toHaveLength(2);
+    expect([...images.keys()]).toEqual(['img/zavrtova_12_profile.jpg']);
+  });
+
+  it('reads a package unpacked into a folder and zipped again', async () => {
+    const zip = createZip([
+      { name: 'zavrtova_loch/candidates.geojson', data: new TextEncoder().encode(geojson()) },
+      { name: 'zavrtova_loch/img/zavrtova_12_profile.jpg', data: jpeg },
+    ]);
+    const { set, images } = await readCandidatePackage(Object.assign(new Blob([await zip.arrayBuffer()]), { name: 'zavrtova_loch.zip' }));
+    expect(set.candidates[0].images).toEqual(['img/zavrtova_12_profile.jpg']);
+    expect(images.size).toBe(1);
+  });
+
+  it('reads deflated entries from the end of the file only', async () => {
+    const file = new Blob([readFileSync(new URL('./fixtures/dmr.zip', import.meta.url))]);
+    const items = await zipDirectory(file);
+    const tif = items.find(item => /\.tiff?$/i.test(item.name))!;
+    expect(tif.method).toBe(8);
+    const data = await zipEntry(file, tif);
+    expect([data[0], data[1]]).toEqual([0x49, 0x49]);
+    expect(holdsCandidates(items.map(item => item.name))).toBe(false);
+  });
+
   it('reads a real AnLidar package (ANLIDAR_PACKAGE)', async () => {
     const zip = process.env.ANLIDAR_PACKAGE;
     if (!zip) return;
-    const bytes = readFileSync(zip);
-    const entries = await readZip(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-    expect(entries.has(CANDIDATE_FILE)).toBe(true);
-    const { set, images } = await readCandidatePackage(Object.assign(new Blob([bytes]), { name: 'x_loch.zip' }));
+    const { set, images } = await readCandidatePackage(Object.assign(new Blob([readFileSync(zip)]), { name: zip.split('/').pop() }));
     console.log(set.name, set.candidates.length, images.size, set.candidates.map(c => `${c.id} ${c.kind} ${c.status} ${c.images.length}`));
   });
 

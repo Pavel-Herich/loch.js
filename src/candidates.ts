@@ -1,5 +1,5 @@
 import { looksLikeSJTSK, wgs84ToSJTSK } from './geo';
-import { readZip } from './zip';
+import { zipDirectory, zipEntry, type ZipItem } from './zip';
 
 /**
  * LiDAR candidates: places found in a terrain point cloud (AnLidar) to be checked in the field.
@@ -85,21 +85,46 @@ export function parseCandidates(text: string, setId: string): Candidate[] {
 
 const IMAGE_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 
-/** A package picked or dropped: the ZIP with candidates.geojson and its images. */
-export async function readCandidatePackage(file: Blob & { name?: string }, now = new Date()): Promise<CandidatePackage> {
-  const entries = await readZip(await file.arrayBuffer(), name => name === CANDIDATE_FILE || /\.(jpe?g|png|webp)$/i.test(name));
-  const text = entries.get(CANDIDATE_FILE);
-  if (!text) throw new Error(`No ${CANDIDATE_FILE} in the package.`);
-  const json = JSON.parse(new TextDecoder().decode(text));
+/** Where the package is in a ZIP: at its root, in a folder, or as a *_loch.zip inside a whole AnLidar export. */
+export function findPackage(names: string[]): { geojson?: string; nested?: string } {
+  if (names.includes(CANDIDATE_FILE)) return { geojson: CANDIDATE_FILE };
+  const inFolder = names.find(name => name.endsWith(`/${CANDIDATE_FILE}`));
+  if (inFolder) return { geojson: inFolder };
+  const nested = names.find(name => /_loch\.zip$/i.test(name)) ?? names.find(name => /\.zip$/i.test(name));
+  return nested ? { nested } : {};
+}
+/** Does this ZIP hold LiDAR candidates (directly or as a package inside an AnLidar export)? */
+export const holdsCandidates = (names: string[]) => Boolean(findPackage(names).geojson || names.some(name => /_loch\.zip$/i.test(name)));
+
+/**
+ * A package picked or dropped: the ZIP with candidates.geojson and its images. A whole AnLidar
+ * export (folder with the .th, profiles, point clouds and the *_loch.zip) works too: only the
+ * package inside is read, the point clouds are not loaded.
+ */
+export async function readCandidatePackage(file: Blob & { name?: string }, now = new Date(), depth = 0): Promise<CandidatePackage> {
+  const items = await zipDirectory(file);
+  if (!items.length) throw new Error('Not a ZIP file.');
+  const where = findPackage(items.map(item => item.name));
+  if (!where.geojson && where.nested && depth < 2) {
+    const inner = items.find(item => item.name === where.nested)!;
+    return readCandidatePackage(Object.assign(new Blob([(await zipEntry(file, inner)) as Uint8Array<ArrayBuffer>]), { name: inner.name.split('/').pop() }), now, depth + 1);
+  }
+  if (!where.geojson) throw new Error(`No ${CANDIDATE_FILE} in the package (export from AnLidar with the Loch.js option on).`);
+  const folder = where.geojson.slice(0, where.geojson.length - CANDIDATE_FILE.length), byName = new Map<string, ZipItem>(items.map(item => [item.name, item]));
+  const text = new TextDecoder().decode(await zipEntry(file, byName.get(where.geojson)!));
+  const json = JSON.parse(text);
   const meta = json.anlidar ?? {};
   const name = ascii(json.name) || ascii((file.name ?? 'candidates').replace(/(_loch)?\.zip$/i, '')) || 'candidates';
   const id = name;
-  const candidates = parseCandidates(new TextDecoder().decode(text), id);
+  const candidates = parseCandidates(text, id);
   if (!candidates.length) throw new Error('The package has no candidates in S-JTSK.');
   const images = new Map<string, Blob>();
   for (const candidate of candidates) {
-    candidate.images = candidate.images.filter(path => entries.has(path));
-    for (const path of candidate.images) if (!images.has(path)) images.set(path, new Blob([entries.get(path)! as Uint8Array<ArrayBuffer>], { type: IMAGE_TYPES[path.split('.').pop()!.toLowerCase()] ?? 'image/jpeg' }));
+    candidate.images = candidate.images.filter(path => byName.has(folder + path) && /\.(jpe?g|png|webp)$/i.test(path));
+    for (const path of candidate.images) {
+      if (images.has(path)) continue;
+      images.set(path, new Blob([(await zipEntry(file, byName.get(folder + path)!)) as Uint8Array<ArrayBuffer>], { type: IMAGE_TYPES[path.split('.').pop()!.toLowerCase()] ?? 'image/jpeg' }));
+    }
   }
   const source = [meta.app && `${ascii(meta.app)} ${ascii(meta.version)}`.trim(), ascii(meta.area), meta.created && ascii(String(meta.created).slice(0, 10))].filter(Boolean).join(', ');
   return { set: { id, name, imported: now.toISOString(), source, visible: true, candidates }, images };

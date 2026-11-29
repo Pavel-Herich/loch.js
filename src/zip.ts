@@ -53,42 +53,39 @@ export function createZip(entries: ZipEntry[]): Blob {
   return new Blob([...parts, ...central.map(header => header as Uint8Array<ArrayBuffer>), end.buffer], { type: 'application/zip' });
 }
 
-/** Entries of a ZIP (from its central directory): stored or deflated, read with the browser's decompressor. */
-export async function readZip(buffer: ArrayBuffer, wanted: (name: string) => boolean = () => true) {
-  const view = new DataView(buffer), bytes = new Uint8Array(buffer), entries = new Map<string, Uint8Array>();
-  let end = -1;
-  for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65_557); at--) if (view.getUint32(at, true) === 0x06054b50) { end = at; break; }
-  if (end < 0) throw new Error('Not a ZIP file.');
-  const count = view.getUint16(end + 10, true);
-  let at = view.getUint32(end + 16, true);
-  for (let i = 0; i < count && at + 46 <= bytes.length && view.getUint32(at, true) === 0x02014b50; i++) {
-    const method = view.getUint16(at + 10, true), size = view.getUint32(at + 20, true);
-    const nameLength = view.getUint16(at + 28, true), extra = view.getUint16(at + 30, true), comment = view.getUint16(at + 32, true);
-    const local = view.getUint32(at + 42, true), name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
-    at += 46 + nameLength + extra + comment;
-    if (name.endsWith('/') || !wanted(name)) continue;
-    const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true), data = bytes.subarray(start, start + size);
-    if (method === 0) entries.set(name, data.slice());
-    else if (method === 8) entries.set(name, new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()));
-    else throw new Error(`Unsupported ZIP compression (${method}) in ${name}.`);
+export type ZipItem = { name: string; method: number; size: number; offset: number };
+
+/**
+ * The entries of a ZIP from its central directory, read from the end of the file only, so a
+ * large ZIP (e.g. a whole AnLidar export with point clouds) is never loaded as a whole.
+ */
+export async function zipDirectory(file: Blob): Promise<ZipItem[]> {
+  const tail = Math.min(file.size, 65_557), end = new DataView(await file.slice(file.size - tail).arrayBuffer());
+  let at = -1;
+  for (let i = tail - 22; i >= 0; i--) if (end.getUint32(i, true) === 0x06054b50) { at = i; break; }
+  if (at < 0) return [];
+  const count = end.getUint16(at + 10, true), size = end.getUint32(at + 12, true), start = end.getUint32(at + 16, true);
+  if (start + size > file.size) return [];
+  const view = new DataView(await file.slice(start, start + size).arrayBuffer()), bytes = new Uint8Array(view.buffer), items: ZipItem[] = [];
+  for (let i = 0, p = 0; i < count && p + 46 <= bytes.length && view.getUint32(p, true) === 0x02014b50; i++) {
+    const nameLength = view.getUint16(p + 28, true), extra = view.getUint16(p + 30, true), comment = view.getUint16(p + 32, true);
+    items.push({ name: new TextDecoder().decode(bytes.subarray(p + 46, p + 46 + nameLength)), method: view.getUint16(p + 10, true), size: view.getUint32(p + 20, true), offset: view.getUint32(p + 42, true) });
+    p += 46 + nameLength + extra + comment;
   }
-  return entries;
+  return items;
+}
+
+/** One entry's bytes, read from its own part of the file (stored or deflated). */
+export async function zipEntry(file: Blob, item: ZipItem) {
+  const local = new DataView(await file.slice(item.offset, item.offset + 30).arrayBuffer());
+  if (local.getUint32(0, true) !== 0x04034b50) throw new Error(`Damaged ZIP entry ${item.name}.`);
+  const start = item.offset + 30 + local.getUint16(26, true) + local.getUint16(28, true), data = file.slice(start, start + item.size);
+  if (item.method === 0) return new Uint8Array(await data.arrayBuffer());
+  if (item.method === 8) return new Uint8Array(await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  throw new Error(`Unsupported ZIP compression (${item.method}) in ${item.name}.`);
 }
 
 /** Names inside a ZIP without unpacking anything. */
 export async function zipNames(file: Blob) {
-  // The central directory sits at the end: read only the last part of a large file.
-  const tail = Math.min(file.size, 4_000_000), buffer = await file.slice(file.size - tail).arrayBuffer();
-  const view = new DataView(buffer), bytes = new Uint8Array(buffer), names: string[] = [];
-  let end = -1;
-  for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65_557); at--) if (view.getUint32(at, true) === 0x06054b50) { end = at; break; }
-  if (end < 0) return names;
-  const count = view.getUint16(end + 10, true), size = view.getUint32(end + 12, true);
-  let at = end - size;
-  for (let i = 0; i < count && at >= 0 && at + 46 <= bytes.length && view.getUint32(at, true) === 0x02014b50; i++) {
-    const nameLength = view.getUint16(at + 28, true), extra = view.getUint16(at + 30, true), comment = view.getUint16(at + 32, true);
-    names.push(new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength)));
-    at += 46 + nameLength + extra + comment;
-  }
-  return names;
+  return (await zipDirectory(file)).map(item => item.name);
 }

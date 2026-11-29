@@ -29,7 +29,7 @@ import { objectHeight, objectKind, ObjectStore } from './objects';
 import { looksLikeSJTSK, sjtskToWgs84, wgs84ToSJTSK } from './geo';
 import { drawLayers, LayerStore, readShapefileLayer, type PointLayer, readPointFileLayer } from './layers';
 import { LidarCandidates } from './candidates-ui';
-import { CANDIDATE_FILE } from './candidates';
+import { holdsCandidates } from './candidates';
 import { zipNames } from './zip';
 import { POINT_FORMATS, toCsv, toGeoJson, toGpx, toKml, toShapefile, type ExportPoint } from './formats';
 import { LayerBrowser } from './layers-ui';
@@ -2693,10 +2693,10 @@ function openFiles(files: File[]) {
   // A Loch animation (.lxa, LochPresentation XML) goes to the animation editor.
   const animation = files.find(file => /\.(lxa|xml)$/i.test(file.name));
   if (animation) { void openAnimation(animation); return; }
-  // A ZIP with candidates.geojson is a package of LiDAR candidates from AnLidar.
+  // A ZIP with candidates.geojson (or a whole AnLidar export with a *_loch.zip in it) holds LiDAR candidates.
   const zip = files.find(file => /\.zip$/i.test(file.name));
   if (zip && !files.some(file => /\.tiff?$/i.test(file.name) || modelFileFormat(file.name))) {
-    void zipNames(zip).then(names => names.includes(CANDIDATE_FILE)).catch(() => false)
+    void zipNames(zip).then(holdsCandidates).catch(() => false)
       .then(candidates => { if (candidates) void lidarCandidates.importFile(zip); else openTerrain(zip); });
     return;
   }
