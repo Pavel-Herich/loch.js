@@ -513,13 +513,16 @@ body.light-view .object-marker.cave span{color:#005a78}
 .info-image span:empty{display:none}
 #info-card.has-image .info-actions{background:#162531f2}
 #info-card.has-image header{background:#162531f2}
-.webtopo-survey th{white-space:nowrap;vertical-align:top}
-.webtopo-survey.current th{color:#ff8be6}
-.webtopo-survey td{padding-bottom:6px}
-.webtopo-summary{line-height:1.3}
-.webtopo-buttons{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
-.webtopo-buttons button{padding:3px 9px;border:1px solid #678599;border-radius:6px;background:#09131c;color:inherit;font:inherit;font-size:.8rem}
+.webtopo-survey td{padding:8px 12px;border-top:1px solid #253b4b}
+.webtopo-survey:first-child td{border-top:0}
+.webtopo-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;line-height:1.3}
+.webtopo-head strong{font-weight:600}
+.webtopo-survey.current .webtopo-head strong{color:#ff8be6}
+.webtopo-head span{color:#c9d8e2}
+.webtopo-buttons{display:flex;flex-wrap:nowrap;gap:6px;margin-top:6px;overflow-x:auto}
+.webtopo-buttons button{flex:0 0 auto;padding:4px 10px;border:1px solid #678599;border-radius:6px;background:#09131c;color:inherit;font:inherit;font-size:.82rem;white-space:nowrap}
 .webtopo-buttons button.primary{background:#215a75;border-color:#3d86a8;color:#fff}
-.webtopo-more{margin-top:3px;font-size:.78rem;color:#9fb6c6}
+.webtopo-more{margin-top:4px;font-size:.78rem;color:#9fb6c6}
 .webtopo-more summary{cursor:pointer;width:max-content}
-body.light-view .webtopo-more{color:#4d6575}
+body.light-view .webtopo-more,body.light-view .webtopo-head span{color:#4d6575}
+#info-header-action{padding:3px 10px;border:1px solid #678599;border-radius:6px;background:#09131c;color:inherit;font:inherit;font-size:.82rem;white-space:nowrap}
