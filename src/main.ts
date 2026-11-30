@@ -66,7 +66,7 @@ import { readPresentationXml } from './presentation-file';
 import { AnimationWakeLock } from './screen-wake-lock';
 import { setOverlayRatio } from './overlay-ratio';
 import type { PositionLabel } from './station-labels';
-import { parseWebTopo, placeAll, stationReference, WEBTOPO_ATTACH_KEY, WEBTOPO_GPS, WEBTOPO_KEY, WEBTOPO_REF, WebTopoOverlay, type GpsPlacer, type Placement, type WebTopoData } from './webtopo';
+import { parseWebTopo, placeAll, stationReference, WEBTOPO_ATTACH_KEY, WEBTOPO_DETACHED, WEBTOPO_GPS, WEBTOPO_KEY, WEBTOPO_REF, WebTopoOverlay, type GpsPlacer, type Placement, type WebTopoData } from './webtopo';
 import { removeDiacritics } from './objects';
 import './style.css';
 
@@ -276,45 +276,55 @@ function refreshWebTopo() {
   else if (!infoCard.hidden && infoTitle.textContent === 'WebTopo surveys') showWebTopo();
 }
 const webtopoCurrent = () => webtopoPlacements.find(p => p.survey.id === webtopoData?.current);
-/** One card for all surveys: the one open in WebTopo in detail, the others one row each. */
+/**
+ * One card for all surveys, one row each (the one open in WebTopo first): its name, where it starts
+ * (or why it is not drawn) and its buttons; date, bearings and sizes under More.
+ */
 function showWebTopo(focus = false) {
-  const rows: [string, string, string?][] = [], actions: InfoAction[] = [];
-  const hidden = webtopoHidden(), hiddenNote = (id: string) => hidden.has(id) ? ' · hidden' : '';
-  const listed = webtopoListed();
-  if (!webtopoData || !listed.length) rows.push(['Note', 'No WebTopo survey on this device yet. Measure in WebTopo (pavel-herich.github.io/WebTopo) on this phone and it appears here.']);
-  else if (!hasModel || !centreline.stationDetails.length) rows.push(['Note', 'Open the cave model first.']);
-  const current = webtopoCurrent();
-  if (current) {
-    const c = current.correction;
-    const time = current.survey.modified ? ` · ${new Date(current.survey.modified).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-    rows.push(['Open in WebTopo', `${asciiName(current.survey.name)} · ${current.survey.date}${hiddenNote(current.survey.id)}`, current.placed ? current.survey.id : undefined],
-      ['Starts at', current.placed ? `${current.survey.start} = ${asciiName(current.at)}` : asciiName(current.problem)],
-      ['Length', current.placed ? `${current.placed.stations.length} stations · legs ${current.placed.length.toFixed(1)} m${time}` : ''],
-      ['Bearings', c ? `${c.declination >= 0 ? '+' : ''}${c.declination.toFixed(2)}° declination ${c.source === 'wmm' ? '(WMM2025)' : c.source === 'webtopo' ? '(WebTopo)' : '(none, local model)'}`
-        + (c.convergence ? ` ${c.convergence >= 0 ? '+' : ''}${c.convergence.toFixed(2)}° convergence` : '') : '']);
-    if (current.placed) actions.push({ label: 'Go to', primary: true, run: () => { infoCard.hidden = true; focusWebTopo(current); } });
-    actions.push({ label: current.placed ? 'Attach elsewhere…' : 'Attach…', primary: !current.placed, run: () => startWebtopoPick(current.survey.id) });
-    if (current.survey.gps && current.reference !== WEBTOPO_GPS) actions.push({ label: 'Attach by GPS', run: () => { setWebtopoAttachment(current.survey.id, WEBTOPO_GPS); refreshWebTopo(); showWebTopo(true); } });
-  }
-  for (const p of webtopoPlacements) {
-    if (p === current) continue;
-    rows.push([asciiName(p.survey.name), asciiName(p.placed ? `${p.survey.start} = ${p.at} · ${p.placed.stations.length} st. · ${p.placed.length.toFixed(0)} m${hiddenNote(p.survey.id)}` : p.problem), p.placed ? p.survey.id : undefined]);
-    if (!p.placed && actions.length < 4) actions.push({ label: `Attach ${asciiName(p.survey.name)}…`, run: () => startWebtopoPick(p.survey.id) });
-  }
+  const notes: [string, string][] = [], actions: InfoAction[] = [];
+  const hidden = webtopoHidden(), listed = webtopoListed();
+  if (!webtopoData || !listed.length) notes.push(['Note', 'No WebTopo survey on this device yet. Measure in WebTopo (pavel-herich.github.io/WebTopo) on this phone and it appears here.']);
+  else if (!hasModel || !centreline.stationDetails.length) notes.push(['Note', 'Open the cave model first.']);
   if (webtopoPlacements.some(p => p.placed)) actions.push({ label: webtopoToggle.checked ? 'Hide all' : 'Show all', run: () => {
     webtopoToggle.checked = !webtopoToggle.checked; webtopoToggle.dispatchEvent(new Event('change', { bubbles: true })); showWebTopo();
   } });
-  const shown = rows.filter(([, value]) => value);
-  showInfo('WebTopo surveys', shown.map(([key, value]) => [key, value] as [string, string]), actions);
-  // Hide / Show beside each drawn survey.
-  Array.from(infoRows.children).forEach((row, i) => {
-    const id = shown[i]?.[2];
-    if (!id) return;
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'webtopo-eye'; button.textContent = hidden.has(id) ? 'Show' : 'Hide';
-    button.addEventListener('click', () => { setWebtopoHidden(id, !hidden.has(id)); refreshWebTopo(); showWebTopo(); });
-    row.querySelector('td')!.prepend(button);
-  });
+  showInfo('WebTopo surveys', notes, actions);
+  const current = webtopoCurrent();
+  const ordered = [...webtopoPlacements].sort((a, b) => Number(b === current) - Number(a === current));
+  const again = (focusAfter = false) => { refreshWebTopo(); showWebTopo(focusAfter); };
+  for (const p of ordered) {
+    const id = p.survey.id, isHidden = hidden.has(id);
+    const row = document.createElement('tr'), th = document.createElement('th'), td = document.createElement('td');
+    row.className = `webtopo-survey${p === current ? ' current' : ''}`;
+    th.scope = 'row'; th.textContent = asciiName(p.survey.name); th.title = p === current ? 'Open in WebTopo' : '';
+    const summary = document.createElement('div'); summary.className = 'webtopo-summary';
+    summary.textContent = p.placed
+      ? `${p.survey.start} = ${asciiName(p.at)} · ${p.placed.stations.length} st. · ${p.placed.length.toFixed(0)} m${isHidden ? ' · hidden' : ''}`
+      : asciiName(p.problem);
+    const buttons = document.createElement('div'); buttons.className = 'webtopo-buttons';
+    const button = (label: string, title: string, run: () => void, primary = false) => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.title = title; if (primary) b.className = 'primary';
+      b.addEventListener('click', run); buttons.append(b);
+    };
+    if (p.placed && !isHidden) button('Go to', 'Show where the surveyors are', () => { infoCard.hidden = true; focusWebTopo(p); }, p === current);
+    if (p.placed) button(isHidden ? 'Show' : 'Hide', isHidden ? 'Draw it again' : 'Not drawn (still carries the surveys attached to it)', () => { setWebtopoHidden(id, !isHidden); again(); });
+    button(p.placed ? 'Move…' : 'Attach…', 'Tap the model station (or a station of another WebTopo survey) where it starts', () => startWebtopoPick(id), !p.placed);
+    if (p.survey.gps && p.reference !== WEBTOPO_GPS) button('By GPS', `Place it where the phone's GPS was at station ${p.survey.gps.st}`, () => { setWebtopoAttachment(id, WEBTOPO_GPS); again(true); });
+    if (p.reference && p.reference !== WEBTOPO_DETACHED) button('Detach', 'Remove it from the model (Attach… puts it back)', () => { setWebtopoAttachment(id, WEBTOPO_DETACHED); again(); });
+    const more = document.createElement('details'); more.className = 'webtopo-more';
+    const moreTitle = document.createElement('summary'); moreTitle.textContent = 'More';
+    const c = p.correction, time = p.survey.modified ? new Date(p.survey.modified).toLocaleString([], { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+    const facts = [
+      `Survey date ${p.survey.date || '–'}${time ? ` · last shot ${time}` : ''}`,
+      p.placed ? `${p.placed.stations.length} stations · legs ${p.placed.length.toFixed(1)} m · ${p.survey.splays.length} splays` : `${p.survey.stations.length} stations · ${p.survey.splays.length} splays`,
+      p.survey.cur ? `Current station ${p.survey.cur}` : '',
+      c ? `Bearings ${c.declination >= 0 ? '+' : ''}${c.declination.toFixed(2)}° declination ${c.source === 'wmm' ? '(WMM2025)' : c.source === 'webtopo' ? '(WebTopo)' : '(none, local model)'}`
+        + (c.convergence ? ` ${c.convergence >= 0 ? '+' : ''}${c.convergence.toFixed(2)}° convergence` : '') : '',
+      p.reference === WEBTOPO_GPS && p.survey.gps ? `GPS at ${p.survey.gps.st} ±${p.survey.gps.acc.toFixed(0)} m` : '',
+    ].filter(Boolean);
+    more.append(moreTitle, ...facts.map(fact => { const line = document.createElement('div'); line.textContent = asciiName(fact); return line; }));
+    td.append(summary, buttons, more); row.append(th, td); infoRows.append(row);
+  }
   if (focus && current?.placed && !hidden.has(current.survey.id)) focusWebTopo(current);
 }
 /** The view to a survey's current station (where the surveyors are). */

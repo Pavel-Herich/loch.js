@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { bearingCorrection, findStation, parseWebTopo, placeAll, placeSurvey, sameName, stationReference, WEBTOPO_GPS, WEBTOPO_REF, type GpsPlacer, type WebTopoSurvey } from '../src/webtopo';
+import { bearingCorrection, findStation, parseWebTopo, placeAll, placeSurvey, sameName, stationReference, WEBTOPO_DETACHED, WEBTOPO_GPS, WEBTOPO_REF, type GpsPlacer, type WebTopoSurvey } from '../src/webtopo';
 import { magneticDeclination } from '../src/geomag';
 import { sjtskToWgs84 } from '../src/geo';
 import type { Station } from '../src/lox-stations';
@@ -100,6 +100,12 @@ describe('WebTopo survey in the model', () => {
     expect(by('f').problem).toMatch(/Waits for WebTopo survey Kruh 2/);
     expect(placeAll([s('x', 'Nič', '')], model, {})[0].problem).toBe('Not attached yet.');
     expect(placeAll([s('x', 'Preč', '')], model, { x: `${WEBTOPO_REF}zz:1` })[0].problem).toMatch(/gone/);
+    // Detached in loch.js: not drawn even though WebTopo names a station (or has GPS); surveys on it wait.
+    const detached = placeAll([s('a', 'Prvý deň', 'C@hlavna'), s('b', 'Druhý deň', '3@prvy den')], model, { a: WEBTOPO_DETACHED });
+    expect(detached[0].placed).toBeUndefined(); expect(detached[0].problem).toBe('Detached from the model.');
+    expect(detached[1].problem).toMatch(/Waits for WebTopo survey Prvý deň/);
+    expect(placeAll([{ ...s('g', 'G', ''), gps: { lat: 49, lon: 19.6, h: 900, acc: 4, st: base.stations[0][0], t: 0 } }], model, { g: WEBTOPO_DETACHED },
+      () => ({ position: A, at: 'GPS' }))[0].placed).toBeUndefined();
     // a model station of that name wins over a WebTopo survey of the same name
     expect(placeAll([s('a', 'hlavna', 'C@hlavna'), s('b', 'B', 'C@hlavna')], model, {})[1].at).toBe('C@hlavna.jaskyna');
     expect(sameName('  Druhý DEŇ ', 'druhy den')).toBe(true);

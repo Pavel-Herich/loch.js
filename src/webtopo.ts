@@ -28,6 +28,8 @@ export type WebTopoSurvey = {
 };
 /** Attachment by the survey's GPS instead of a station. */
 export const WEBTOPO_GPS = 'gps';
+/** Detached in loch.js: not drawn, whatever WebTopo or its GPS would attach it to. */
+export const WEBTOPO_DETACHED = '-';
 export type WebTopoData = { current: string; surveys: WebTopoSurvey[] };
 
 const finite = (...values: unknown[]) => values.every(value => typeof value === 'number' && Number.isFinite(value));
@@ -158,6 +160,7 @@ export type GpsPlacer = (gps: WebTopoGps) => { position: Point; at: string } | {
  */
 export function placeAll(surveys: readonly WebTopoSurvey[], stations: readonly Station[], attachments: Record<string, string>, gpsPlacer?: GpsPlacer): Placement[] {
   const list: Placement[] = surveys.map(survey => {
+    if (attachments[survey.id] === WEBTOPO_DETACHED) return { survey, reference: WEBTOPO_DETACHED, at: '', problem: '' };
     const reference = (attachments[survey.id] || survey.attach || '').trim();
     return { survey, reference: reference || (survey.gps ? WEBTOPO_GPS : ''), at: '', problem: '' };
   });
@@ -194,7 +197,7 @@ export function placeAll(surveys: readonly WebTopoSurvey[], stations: readonly S
   for (let pass = 0; pass <= list.length; pass++) {
     let progress = false;
     for (const p of list) {
-      if (p.placed || !p.reference) continue;
+      if (p.placed || !p.reference || p.reference === WEBTOPO_DETACHED) continue;
       const found = resolve(p);
       if (!('position' in found)) continue;
       p.at = found.at;
@@ -212,6 +215,7 @@ export function placeAll(surveys: readonly WebTopoSurvey[], stations: readonly S
   for (const p of list) {
     if (p.placed) continue;
     if (!p.reference) { p.problem = 'Not attached yet.'; continue; }
+    if (p.reference === WEBTOPO_DETACHED) { p.problem = 'Detached from the model.'; continue; }
     const found = resolve(p);
     p.problem = 'problem' in found ? found.problem : 'wait' in found ? `Waits for WebTopo survey ${found.wait.survey.name}, which is not placed.` : '';
   }
@@ -221,7 +225,10 @@ export function placeAll(surveys: readonly WebTopoSurvey[], stations: readonly S
 const CURRENT = 0xff4fd8, OTHER = 0xc690ff;
 export type WebTopoStation = { surveyId: string; surveyName: string; name: string; position: Point };
 
-/** The WebTopo surveys in the scene: legs, splays and station dots, drawn through the walls. */
+/**
+ * The WebTopo surveys in the scene: legs, splays and station dots, hidden behind walls and
+ * passages in front of them like the model's own centreline (not drawn over the passages above).
+ */
 export class WebTopoOverlay {
   readonly group = new THREE.Group();
   private shown: Placement[] = [];
@@ -247,9 +254,9 @@ export class WebTopoOverlay {
       if (!parts.length) continue;
       const color = own ? CURRENT : OTHER;
       const splays = parts.flatMap(p => p.splays.flat()), legs = parts.flatMap(p => p.legs.flat()), dots = parts.flatMap(p => p.stations.map(s => s.position));
-      if (splays.length) add(new THREE.LineSegments(geometry(splays), new THREE.LineBasicMaterial({ color, transparent: true, opacity: .45, depthTest: false, toneMapped: false })));
-      if (legs.length) add(new THREE.LineSegments(geometry(legs), new THREE.LineBasicMaterial({ color, depthTest: false, toneMapped: false })));
-      if (dots.length) add(new THREE.Points(geometry(dots), new THREE.PointsMaterial({ color, size: own ? 6 : 5, sizeAttenuation: false, depthTest: false, toneMapped: false })));
+      if (splays.length) add(new THREE.LineSegments(geometry(splays), new THREE.LineBasicMaterial({ color, transparent: true, opacity: .45, toneMapped: false })));
+      if (legs.length) add(new THREE.LineSegments(geometry(legs), new THREE.LineBasicMaterial({ color, toneMapped: false })));
+      if (dots.length) add(new THREE.Points(geometry(dots), new THREE.PointsMaterial({ color, size: own ? 6 : 5, sizeAttenuation: false, toneMapped: false })));
     }
   }
 
