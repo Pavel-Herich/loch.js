@@ -19,10 +19,15 @@ export const WEBTOPO_ATTACH_KEY = 'loch.js.webtopo-attach';
 /** Prefix of an attachment to a station of another WebTopo survey: webtopo:<survey id>:<station>. */
 export const WEBTOPO_REF = 'webtopo:';
 
+/** Phone GPS at a station (WGS 84; h = height above sea level, null when the phone gave none). */
+export type WebTopoGps = { lat: number; lon: number; h: number | null; acc: number; st: string; t: number };
 export type WebTopoSurvey = {
   id: string; name: string; date: string; decl: number | null; start: string; attach: string; cur: string; modified: number;
   stations: [string, number, number, number][]; legs: [number, number][]; splays: [number, number, number, number][];
+  gps: WebTopoGps | null;
 };
+/** Attachment by the survey's GPS instead of a station. */
+export const WEBTOPO_GPS = 'gps';
 export type WebTopoData = { current: string; surveys: WebTopoSurvey[] };
 
 const finite = (...values: unknown[]) => values.every(value => typeof value === 'number' && Number.isFinite(value));
@@ -41,10 +46,13 @@ function parseSurvey(data: Record<string, unknown>): WebTopoSurvey | undefined {
   const legs = Array.isArray(data.legs) ? data.legs.filter((l): l is [number, number] => Array.isArray(l) && index(l[0]) && index(l[1])) : [];
   const splays = Array.isArray(data.splays) ? data.splays.filter((s): s is [number, number, number, number] =>
     Array.isArray(s) && index(s[0]) && finite(s[1], s[2], s[3])) : [];
+  const g = data.gps as Record<string, unknown> | null | undefined;
+  const gps = g && finite(g.lat, g.lon, g.acc) && typeof g.st === 'string' && stations.some(s => s[0] === g.st)
+    ? { lat: g.lat as number, lon: g.lon as number, h: finite(g.h) ? g.h as number : null, acc: g.acc as number, st: g.st, t: finite(g.t) ? g.t as number : 0 } : null;
   return {
     id: data.id, name: text(data.name), date: text(data.date), decl: finite(data.decl) ? data.decl as number : null,
     start: text(data.start), attach: text(data.attach).trim(), cur: text(data.cur), modified: finite(data.modified) ? data.modified as number : 0,
-    stations, legs, splays,
+    stations, legs, splays, gps,
   };
 }
 
@@ -139,14 +147,22 @@ export type Placement = {
   problem: string;
 };
 
+/** Model position of a GPS fix (S-JTSK and height), or why there is none. */
+export type GpsPlacer = (gps: WebTopoGps) => { position: Point; at: string } | { problem: string };
+
 /**
  * Places every survey that has an attachment: at a model station, or at a station of another
  * WebTopo survey once that one is placed ("webtopo:<id>:<station>" from a tap, or "3@<survey name>"
- * typed in WebTopo when no model station has that name), so a day's survey can continue another.
+ * typed in WebTopo when no model station has that name), so a day's survey can continue another;
+ * a survey with no station attachment but with GPS (or attached "gps" here) goes where its GPS is.
  */
-export function placeAll(surveys: readonly WebTopoSurvey[], stations: readonly Station[], attachments: Record<string, string>): Placement[] {
-  const list: Placement[] = surveys.map(survey => ({ survey, reference: (attachments[survey.id] || survey.attach || '').trim(), at: '', problem: '' }));
-  type Found = { position: Point; at: string } | { wait: Placement } | { problem: string };
+export function placeAll(surveys: readonly WebTopoSurvey[], stations: readonly Station[], attachments: Record<string, string>, gpsPlacer?: GpsPlacer): Placement[] {
+  const list: Placement[] = surveys.map(survey => {
+    const reference = (attachments[survey.id] || survey.attach || '').trim();
+    return { survey, reference: reference || (survey.gps ? WEBTOPO_GPS : ''), at: '', problem: '' };
+  });
+  /** position = where `station` of the survey is (its start unless GPS was taken elsewhere). */
+  type Found = { position: Point; at: string; station?: string } | { wait: Placement } | { problem: string };
   const stationOf = (target: Placement, name: string): Found => {
     if (!target.placed) return { wait: target };
     const station = target.placed.stations.find(s => s.name === name);
@@ -154,6 +170,13 @@ export function placeAll(surveys: readonly WebTopoSurvey[], stations: readonly S
   };
   const resolve = (p: Placement): Found => {
     const r = p.reference;
+    if (r === WEBTOPO_GPS) {
+      const gps = p.survey.gps;
+      if (!gps) return { problem: 'Attached by GPS, but WebTopo has no GPS for this survey.' };
+      if (!gpsPlacer) return { problem: 'GPS cannot be placed in this model.' };
+      const found = gpsPlacer(gps);
+      return 'problem' in found ? found : { ...found, station: gps.st };
+    }
     if (r.startsWith(WEBTOPO_REF)) {
       const [id, ...rest] = r.slice(WEBTOPO_REF.length).split(':');
       const target = list.find(x => x.survey.id === id && x !== p);
@@ -176,7 +199,12 @@ export function placeAll(surveys: readonly WebTopoSurvey[], stations: readonly S
       if (!('position' in found)) continue;
       p.at = found.at;
       p.correction = bearingCorrection(found.position, p.survey.date, p.survey.decl);
-      p.placed = placeSurvey(p.survey, found.position, p.correction.rotation);
+      let start = found.position;
+      if (found.station && found.station !== p.survey.start) {
+        const offset = placeSurvey(p.survey, [0, 0, 0], p.correction.rotation).stations.find(s => s.name === found.station)?.position ?? [0, 0, 0];
+        start = [start[0] - offset[0], start[1] - offset[1], start[2] - offset[2]];
+      }
+      p.placed = placeSurvey(p.survey, start, p.correction.rotation);
       progress = true;
     }
     if (!progress) break;

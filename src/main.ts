@@ -66,7 +66,7 @@ import { readPresentationXml } from './presentation-file';
 import { AnimationWakeLock } from './screen-wake-lock';
 import { setOverlayRatio } from './overlay-ratio';
 import type { PositionLabel } from './station-labels';
-import { parseWebTopo, placeAll, stationReference, WEBTOPO_ATTACH_KEY, WEBTOPO_KEY, WEBTOPO_REF, WebTopoOverlay, type Placement, type WebTopoData } from './webtopo';
+import { parseWebTopo, placeAll, stationReference, WEBTOPO_ATTACH_KEY, WEBTOPO_GPS, WEBTOPO_KEY, WEBTOPO_REF, WebTopoOverlay, type GpsPlacer, type Placement, type WebTopoData } from './webtopo';
 import { removeDiacritics } from './objects';
 import './style.css';
 
@@ -255,11 +255,19 @@ function setWebtopoAttachment(id: string, reference: string | undefined) {
 function webtopoListed() {
   return (webtopoData?.surveys ?? []).filter(s => s.stations.length > 1 || s.splays.length || s.id === webtopoData?.current);
 }
+/** WebTopo GPS (WGS 84, sea-level height) in the model: S-JTSK, height from the terrain if loaded, else from the GPS. */
+const webtopoGps: GpsPlacer = gps => {
+  if (!looksLikeSJTSK(worldOrigin.x, worldOrigin.y)) return { problem: 'GPS needs a model in S-JTSK (Therion cs ijtsk).' };
+  const [east, north] = wgs84ToSJTSK(gps.lat, gps.lon, gps.h ?? 0);
+  const terrain = surfaceScene.heightAt(east, north), height = terrain ?? gps.h;
+  if (height === null || height === undefined) return { problem: 'The GPS has no height and no terrain is loaded.' };
+  return { position: [east, north, height], at: `GPS ±${Math.round(gps.acc)} m, height from ${terrain !== undefined ? 'terrain' : 'GPS'}` };
+};
 function refreshWebTopo() {
   let json: string | null = null;
   try { json = localStorage.getItem(WEBTOPO_KEY); } catch { /* No storage. */ }
   webtopoData = parseWebTopo(json);
-  webtopoPlacements = hasModel && centreline.stationDetails.length ? placeAll(webtopoListed(), centreline.stationDetails, webtopoAttachments()) : [];
+  webtopoPlacements = hasModel && centreline.stationDetails.length ? placeAll(webtopoListed(), centreline.stationDetails, webtopoAttachments(), webtopoGps) : [];
   const hidden = webtopoHidden();
   webtopoOverlay.set(webtopoPlacements.filter(p => !hidden.has(p.survey.id)), webtopoData?.current ?? '', worldOrigin);
   webtopoOverlay.group.visible = webtopoToggle.checked;
@@ -286,6 +294,7 @@ function showWebTopo(focus = false) {
         + (c.convergence ? ` ${c.convergence >= 0 ? '+' : ''}${c.convergence.toFixed(2)}° convergence` : '') : '']);
     if (current.placed) actions.push({ label: 'Go to', primary: true, run: () => { infoCard.hidden = true; focusWebTopo(current); } });
     actions.push({ label: current.placed ? 'Attach elsewhere…' : 'Attach…', primary: !current.placed, run: () => startWebtopoPick(current.survey.id) });
+    if (current.survey.gps && current.reference !== WEBTOPO_GPS) actions.push({ label: 'Attach by GPS', run: () => { setWebtopoAttachment(current.survey.id, WEBTOPO_GPS); refreshWebTopo(); showWebTopo(true); } });
   }
   for (const p of webtopoPlacements) {
     if (p === current) continue;

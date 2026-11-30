@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { bearingCorrection, findStation, parseWebTopo, placeAll, placeSurvey, sameName, stationReference, WEBTOPO_REF, type WebTopoSurvey } from '../src/webtopo';
+import { bearingCorrection, findStation, parseWebTopo, placeAll, placeSurvey, sameName, stationReference, WEBTOPO_GPS, WEBTOPO_REF, type GpsPlacer, type WebTopoSurvey } from '../src/webtopo';
 import { magneticDeclination } from '../src/geomag';
 import { sjtskToWgs84 } from '../src/geo';
 import type { Station } from '../src/lox-stations';
@@ -103,5 +103,29 @@ describe('WebTopo survey in the model', () => {
     // a model station of that name wins over a WebTopo survey of the same name
     expect(placeAll([s('a', 'hlavna', 'C@hlavna'), s('b', 'B', 'C@hlavna')], model, {})[1].at).toBe('C@hlavna.jaskyna');
     expect(sameName('  Druhý DEŇ ', 'druhy den')).toBe(true);
+  });
+
+  it('places a survey by its GPS when it has no station attachment', () => {
+    const base = parseWebTopo(live)!.surveys[0];
+    const gps = { lat: 49.08, lon: 19.6, h: 735, acc: 6, st: '1', t: 0 };
+    const placer: GpsPlacer = g => ({ position: [-380000, -1205000, g.h ?? 0], at: `GPS ±${g.acc} m` });
+    const s = (id: string, attach: string, st = '1'): WebTopoSurvey => ({ ...base, id, name: id, attach, gps: { ...gps, st } });
+    const model = [station('C', 'hlavna', 'hlavna.jaskyna', [1, 2, 3])];
+    const [a, b, c, d] = placeAll([s('a', ''), s('b', 'C@hlavna'), s('c', '', '2'), s('d', 'C@hlavna')], model, { d: WEBTOPO_GPS }, placer);
+    expect(a.reference).toBe(WEBTOPO_GPS);
+    expect(a.at).toBe('GPS ±6 m');
+    expect(a.placed!.stations[0].position).toEqual([-380000, -1205000, 735]);
+    expect(b.at).toBe('C@hlavna.jaskyna');                     // a station attachment wins over GPS
+    expect(d.at).toBe('GPS ±6 m');                             // unless GPS is chosen in loch.js
+    // GPS taken at station 2: station 2 lands on the GPS point, the start 100 m back along the turned bearing
+    const two = c.placed!.stations.find(x => x.name === '2')!.position;
+    expect(two[0]).toBeCloseTo(-380000, 6); expect(two[1]).toBeCloseTo(-1205000, 6); expect(two[2]).toBeCloseTo(735, 6);
+    expect(Math.hypot(c.placed!.stations[0].position[0] - two[0], c.placed!.stations[0].position[1] - two[1])).toBeCloseTo(100, 3);
+    expect(placeAll([s('x', '')], model, {})[0].problem).toBe('GPS cannot be placed in this model.');
+    expect(placeAll([s('x', '')], model, {}, () => ({ problem: 'no' }))[0].problem).toBe('no');
+    expect(placeAll([{ ...base, id: 'y', gps: null }], model, { y: WEBTOPO_GPS })[0].problem).toMatch(/no GPS/);
+    const parsed = parseWebTopo(JSON.stringify({ app: 'WebTopo', v: 2, current: 'z', surveys: [{ ...JSON.parse(live), id: 'z', gps }, { ...JSON.parse(live), id: 'w', gps: { ...gps, st: '99' } }] }))!;
+    expect(parsed.surveys[0].gps).toEqual(gps);
+    expect(parsed.surveys[1].gps).toBeNull();                  // GPS at a station the survey does not have
   });
 });
