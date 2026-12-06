@@ -786,7 +786,8 @@ const navText = document.querySelector<HTMLElement>('#nav-text')!;
 function navigateActions(target: MeasurePoint): InfoAction[] {
   if (!looksLikeSJTSK(worldOrigin.x, worldOrigin.y)) return [];
   return [{ label: 'Navigate', run: () => {
-    navTarget = target; infoCard.hidden = true; select(target);
+    // The target has its own marker: no selection ring over it.
+    navTarget = target; infoCard.hidden = true; select(null);
     // Navigation needs the position and, for the arrow, the compass (asked for during this tap on iPhone).
     if (!deviceLocation.active) toggleLocation(); else deviceHeading.start();
     invalidateView();

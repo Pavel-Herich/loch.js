@@ -536,9 +536,9 @@ body.light-view .webtopo-more,body.light-view .webtopo-head span{color:#4d6575}
 #objects-dialog .objects-list,#candidates-dialog .candidates-list{flex:1 1 auto;min-height:96px;max-height:none;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y}
 #objects-dialog[open]>.objects-list,#candidates-dialog[open]>.candidates-list{flex-shrink:1}
 #objects-dialog .objects-hint{max-height:4.6em;overflow-y:auto}
-/* The place being navigated to: a gold target with a slow pulse, shown until navigation ends. */
-#nav-target{position:absolute;left:0;top:0;width:30px;height:30px;margin:-15px 0 0 -15px;border:2px solid #f2c94c;border-radius:50%;box-shadow:0 0 0 1px #09131c,inset 0 0 0 1px #09131c;pointer-events:none;z-index:1}
-#nav-target span{position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#f2c94c;box-shadow:0 0 0 1px #09131c}
-#nav-target::after{content:"";position:absolute;inset:-2px;border:2px solid #f2c94c;border-radius:50%;animation:nav-pulse 2s ease-out infinite}
-@keyframes nav-pulse{from{transform:scale(1);opacity:.8}to{transform:scale(2.2);opacity:0}}
-@media (prefers-reduced-motion:reduce){#nav-target::after{animation:none;opacity:0}}
+/* The place being navigated to: a gold dot with a ring pulsing out of it to 30 px, shown until navigation ends. */
+#nav-target{position:absolute;left:0;top:0;width:30px;height:30px;margin:-15px 0 0 -15px;pointer-events:none;z-index:1}
+#nav-target span{position:absolute;left:50%;top:50%;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:#f2c94c;box-shadow:0 0 0 1px #09131c}
+#nav-target::after{content:"";position:absolute;inset:0;box-sizing:border-box;border:2px solid #f2c94c;border-radius:50%;box-shadow:0 0 0 1px #09131c80;animation:nav-pulse 1.6s ease-out infinite}
+@keyframes nav-pulse{from{transform:scale(.27);opacity:1}to{transform:scale(1);opacity:0}}
+@media (prefers-reduced-motion:reduce){#nav-target::after{animation:none;transform:none;opacity:.8}}
