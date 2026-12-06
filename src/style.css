@@ -447,7 +447,7 @@ label.quality-option:has(>input:disabled){opacity:.45;cursor:default}
 #label-dialog::backdrop{background:#0009}#label-dialog h2{margin-top:0;font-size:1.2rem}
 #label-dialog label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px 0}
 #label-dialog input,#label-dialog select{width:220px;max-width:60%;padding:6px;background:#09131c;color:inherit;border:1px solid #678599;border-radius:4px;font:inherit}
-#surface-toggle.nearest{box-shadow:inset 0 0 0 2px #f2c94c}
+#surface-toggle.nearest{color:#f2c94c}
 #label-dialog label.label-check{justify-content:flex-start}#label-dialog label.label-check input{width:auto}
 body.presentation-window{margin:0;background:#162531;overflow:auto}
 #presentation-panel.detached{position:static;inset:auto;width:auto;max-height:none;margin:0;border:0;border-radius:0;box-shadow:none}
@@ -526,3 +526,19 @@ body.light-view .object-marker.cave span{color:#005a78}
 .webtopo-more summary{cursor:pointer;width:max-content}
 body.light-view .webtopo-more,body.light-view .webtopo-head span{color:#4d6575}
 #info-header-action{padding:3px 10px;border:1px solid #678599;border-radius:6px;background:#09131c;color:inherit;font:inherit;font-size:.82rem;white-space:nowrap}
+/*
+ * List dialogs (field objects, candidates): a column whose list takes the room left
+ * and scrolls by itself, so the dialog never scrolls as a whole (which pushed Export and Close
+ * off the bottom, and scrolled two boxes at once on a phone).
+ */
+#objects-dialog[open],#candidates-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+#objects-dialog[open]>*,#candidates-dialog[open]>*{flex-shrink:0}
+#objects-dialog .objects-list,#candidates-dialog .candidates-list{flex:1 1 auto;min-height:96px;max-height:none;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+#objects-dialog[open]>.objects-list,#candidates-dialog[open]>.candidates-list{flex-shrink:1}
+#objects-dialog .objects-hint{max-height:4.6em;overflow-y:auto}
+/* The place being navigated to: a gold target with a slow pulse, shown until navigation ends. */
+#nav-target{position:absolute;left:0;top:0;width:30px;height:30px;margin:-15px 0 0 -15px;border:2px solid #f2c94c;border-radius:50%;box-shadow:0 0 0 1px #09131c,inset 0 0 0 1px #09131c;pointer-events:none;z-index:1}
+#nav-target span{position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#f2c94c;box-shadow:0 0 0 1px #09131c}
+#nav-target::after{content:"";position:absolute;inset:-2px;border:2px solid #f2c94c;border-radius:50%;animation:nav-pulse 2s ease-out infinite}
+@keyframes nav-pulse{from{transform:scale(1);opacity:.8}to{transform:scale(2.2);opacity:0}}
+@media (prefers-reduced-motion:reduce){#nav-target::after{animation:none;opacity:0}}

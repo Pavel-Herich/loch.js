@@ -2924,7 +2924,12 @@ function updateSelectionRing() {
   const screen = selection && hasModel ? markerScreenPosition(new THREE.Vector3(selection.east - worldOrigin.x, selection.north - worldOrigin.y, selection.z - worldOrigin.z), camera, canvas.clientWidth, canvas.clientHeight) : undefined;
   selectionRing.hidden = !screen?.onScreen;
   if (screen?.onScreen) selectionRing.style.transform = `translate(${screen.x}px, ${screen.y}px)`;
+  // The place being navigated to stays marked, whatever is selected or tapped, until navigation ends.
+  const target = navTarget && hasModel ? markerScreenPosition(new THREE.Vector3(navTarget.east - worldOrigin.x, navTarget.north - worldOrigin.y, navTarget.z - worldOrigin.z), camera, canvas.clientWidth, canvas.clientHeight) : undefined;
+  navTargetMarker.hidden = !target?.onScreen;
+  if (target?.onScreen) navTargetMarker.style.transform = `translate(${target.x}px, ${target.y}px)`;
 }
+const navTargetMarker = document.querySelector<HTMLElement>('#nav-target')!;
 /** Centre a scene point and zoom in to full-size symbols if the view is farther out. */
 function focusOn(local: THREE.Vector3) {
   const height = canvas.clientHeight || 1, wanted = FULL_SIZE_METRES_PER_PIXEL * .7;
