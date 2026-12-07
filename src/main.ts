@@ -41,8 +41,9 @@ import { DeviceLocation, formatFix, markerScreenPosition, type LocationFix, type
 import { DeviceHeading, phoneView } from './heading';
 import { altitudeFraction, colourRange, customAltitudeRange, recallAltitudeRange, rememberAltitudeRange, setCustomAltitudeRange, type AltitudeRange } from './altitude-range';
 import { addLocalMap, localMaps, localService, localTiles, removeLocalMap } from './local-maps';
-import { downloadEstimate, fetchMap, loadBlob, markStandIn, missingTiles, prepareWms, nearestPointGap, offlineTiles, OFFLINE_BASE, planPieces, tileGround, tileTemplate, tileUrl, UNDERLAY_SERVICES, zoomFor, type TileSource, type UnderlayService, type XyzService } from './underlay';
-import { forgetStored, forgetStoredUnderlays, loadStoredTile, loadStoredUnderlay, storedKeys, storeTile, storeUnderlay, underlayKey } from './underlay-cache';
+import { customLayers, customService, guessType, layersFile, newLayerId, parseWmsCapabilities, parseWmtsCapabilities, pickFormat, readLayersFile, saveCustomLayers, serviceAddress, wmsSrs, type CustomLayer, type CustomLayerType, type WmsLayerChoice, type WmtsLayerChoice } from './custom-layers';
+import { getMapUrl, mercatorPixel, withQuery, downloadEstimate, fetchMap, loadBlob, markStandIn, missingTiles, prepareWms, nearestPointGap, offlineTiles, OFFLINE_BASE, planPieces, tileGround, tileTemplate, tileUrl, UNDERLAY_SERVICES, zoomFor, type TileSource, type UnderlayService, type XyzService } from './underlay';
+import { forgetStored, forgetStoredUnderlays, forgetStoredUnderlaysOf, loadStoredTile, loadStoredUnderlay, storedKeys, storeTile, storeUnderlay, underlayKey } from './underlay-cache';
 import { createZip } from './zip';
 import { inSection, makeSection, SECTION_WIDTHS, withWidth, type Section } from './section';
 import { sectionCsv, sectionSvg, type ProfileStation } from './section-export';
@@ -1022,6 +1023,14 @@ type MapLayerState = {
 };
 // Map files added earlier (MBTiles) join the layers, under the geological map.
 for (const map of localMaps()) UNDERLAY_SERVICES.splice(UNDERLAY_SERVICES.findIndex(service => service.id === 'geology'), 0, localService(map));
+/** A layer of the user's own: base maps after the other base maps, overlays under the geological map. */
+function insertService(service: UnderlayService) {
+  const at = service.kind === 'xyz' && service.exclusive
+    ? UNDERLAY_SERVICES.reduce((last, item, i) => item.kind === 'xyz' && item.exclusive ? i + 1 : last, 0)
+    : UNDERLAY_SERVICES.findIndex(item => item.id === 'geology');
+  UNDERLAY_SERVICES.splice(at < 0 ? UNDERLAY_SERVICES.length : at, 0, service);
+}
+for (const layer of customLayers()) insertService(customService(layer));
 const mapLayers = new Map<string, MapLayerState>(UNDERLAY_SERVICES.map(service => [service.id, { on: false, opacity: service.opacity }]));
 // One row per layer: a switch and, while it is on, its opacity.
 for (const service of UNDERLAY_SERVICES) addLayerRow(service);
@@ -1034,9 +1043,23 @@ function addLayerRow(service: UnderlayService) {
   range.append('Opacity', input, output);
   const status = document.createElement('small'); status.className = 'layer-status';
   row.append(toggle, range, status);
-  // Before the geological map, which stays on top.
-  const geology = layerList.querySelector('.map-layer[data-layer="geology"]');
-  if (geology && service.id !== 'geology') layerList.insertBefore(row, geology); else layerList.append(row);
+  // In the order the layers are drawn (the geological map stays last, on top).
+  const next = UNDERLAY_SERVICES.slice(UNDERLAY_SERVICES.indexOf(service) + 1).map(item => layerList.querySelector(`.map-layer[data-layer="${item.id}"]`)).find(Boolean);
+  if (next) layerList.insertBefore(row, next); else layerList.append(row);
+  if (service.id.startsWith('custom-')) {
+    const tools = document.createElement('div'); tools.className = 'layer-tools';
+    const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'layer-edit'; edit.textContent = 'Edit';
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'layer-remove'; remove.textContent = 'Remove';
+    edit.addEventListener('click', () => { closeUnderlayMenu(); openCustomLayerDialog(service.id); });
+    remove.addEventListener('click', () => {
+      if (remove.dataset.armed !== 'true') { remove.dataset.armed = 'true'; remove.textContent = 'Remove? Tap again'; return; }
+      dropCustomService(service.id);
+      saveCustomLayers(customLayers().filter(layer => layer.id !== service.id));
+      void forgetStoredUnderlaysOf(service.id).catch(() => undefined);
+      announce(`${service.title} removed.`);
+    });
+    tools.append(edit, remove); range.after(tools);
+  }
   if (service.kind === 'xyz' && service.local) {
     const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'layer-remove'; remove.textContent = 'Remove map file';
     remove.addEventListener('click', () => {
@@ -1063,6 +1086,7 @@ function syncUnderlayMenu() {
   const other = menuMode === 'other';
   document.querySelector('#map-caption')!.textContent = other ? 'Other map layers' : 'Over the LOX image';
   document.querySelector<HTMLElement>('#map-add')!.hidden = other;
+  document.querySelector<HTMLElement>('#map-custom-add')!.hidden = other;
   if (other) document.querySelector<HTMLElement>('#map-storage')!.hidden = true;
   for (const row of Array.from(layerList.querySelectorAll<HTMLElement>('.map-layer'))) {
     const state = mapLayers.get(row.dataset.layer!)!;
@@ -1103,11 +1127,218 @@ mapFileInput.addEventListener('change', async () => {
     const service = localService(map);
     UNDERLAY_SERVICES.splice(UNDERLAY_SERVICES.findIndex(item => item.id === 'geology'), 0, service);
     mapLayers.set(service.id, { on: false, opacity: service.opacity });
-    addLayerRow(service);
+    addLayerRow(service); reorderLayers();
     announce(`${map.title} added (zoom ${map.minZoom}–${map.maxZoom}, ${map.format.toUpperCase()})${kept ? '' : ' for this session only: the browser could not keep a copy'}.`);
     if (mapsUsable(true)) setMapLayer(service.id, true);
   } catch (error) { announce(`${file.name}: ${exceptionMessage(error)}`, true); }
   finally { importing = undefined; showMapProgress(); }
+});
+
+// Map layers of the user's own (WMS, WMTS or tile URLs): kept in this browser, shared as a file.
+const customDialog = document.querySelector<HTMLDialogElement>('#custom-layer-dialog')!;
+const customField = <T extends HTMLElement>(name: string) => document.querySelector<T>(`#custom-layer-${name}`)!;
+const customType = customField<HTMLSelectElement>('type'), customUrl = customField<HTMLInputElement>('url'), customList = customField<HTMLElement>('list');
+const customTitle = customField<HTMLInputElement>('title'), customAttribution = customField<HTMLInputElement>('attribution'), customRole = customField<HTMLSelectElement>('role');
+const customMin = customField<HTMLInputElement>('min'), customMax = customField<HTMLInputElement>('max'), customOffline = customField<HTMLInputElement>('offline');
+const customStatus = customField<HTMLElement>('status'), customSave = customField<HTMLButtonElement>('save'), customLoad = customField<HTMLButtonElement>('load');
+/** The layer being edited, what the service offers (after Load layers), and whether a failed check was shown (Add anyway). */
+let customEditing: CustomLayer | undefined;
+let customFound: { type: CustomLayerType; address: string; wms?: { choices: WmsLayerChoice[]; formats: string[]; srs?: string }; wmts?: WmtsLayerChoice[] } | undefined;
+let customWarned = false, customAutoTitle = '';
+/** A changed form is checked again before it is added. */
+function customChanged() { customWarned = false; customSave.textContent = customEditing ? 'Save' : 'Add'; }
+function customSay(message: string, tone: '' | 'problem' | 'fine' = '') { customStatus.textContent = message; customStatus.className = `custom-layer-status${tone ? ` ${tone}` : ''}`; }
+function syncCustomForm() {
+  const tiles = customType.value === 'xyz';
+  customLoad.hidden = tiles;
+  customField<HTMLElement>('zoom-field').hidden = !tiles;
+  customUrl.placeholder = tiles ? 'https://…/{z}/{x}/{y}.png' : customType.value === 'wmts' ? 'https://…/WMTSCapabilities.xml' : 'https://…/wms';
+  if (customFound && customFound.type !== customType.value) { customFound = undefined; customList.hidden = true; customList.replaceChildren(); }
+}
+function openCustomLayerDialog(id?: string) {
+  customEditing = id ? customLayers().find(layer => layer.id === id) : undefined;
+  const layer = customEditing;
+  customField<HTMLElement>('heading').textContent = layer ? 'Edit map layer' : 'Add map layer';
+  customType.value = layer?.type ?? 'wms';
+  customUrl.value = layer ? (layer.type === 'wmts' ? layer.layers?.split('\n')[1] ?? layer.url : layer.url) : '';
+  customTitle.value = layer?.title ?? ''; customAttribution.value = layer?.attribution ?? '';
+  customRole.value = layer?.role ?? 'base'; customOffline.checked = layer?.offline ?? false;
+  customMin.value = String(layer?.minZoom ?? 0); customMax.value = String(layer?.maxZoom ?? 19);
+  customFound = undefined; customList.hidden = true; customList.replaceChildren(); customWarned = false; customAutoTitle = '';
+  customSave.textContent = layer ? 'Save' : 'Add';
+  customSay(layer || customLayers().length ? '' : 'Paste the address of a WMS or WMTS service, or a tile URL. The service must allow use from other sites (CORS).');
+  syncCustomForm();
+  customDialog.showModal();
+  if (layer && layer.type !== 'xyz') void loadCustomChoices();
+}
+document.querySelector<HTMLButtonElement>('#map-custom-add')!.addEventListener('click', () => { closeUnderlayMenu(); openCustomLayerDialog(); });
+customType.addEventListener('change', syncCustomForm);
+customUrl.addEventListener('change', () => {
+  const guess = guessType(customUrl.value);
+  if (guess !== 'wms' && guess !== customType.value) { customType.value = guess; syncCustomForm(); }
+  customChanged();
+});
+for (const field of [customType, customRole, customMin, customMax]) field.addEventListener('change', customChanged);
+customLoad.addEventListener('click', () => void loadCustomChoices());
+/** The capabilities of the WMS or WMTS at the address: its layers to choose from. */
+async function loadCustomChoices() {
+  const type = customType.value as CustomLayerType, raw = customUrl.value.trim();
+  if (!/^https?:\/\//i.test(raw)) { customSay('Enter the address of the service (https://…).', 'problem'); return; }
+  const address = type === 'wmts' && /\.xml(\?|$)|request=getcapabilities/i.test(raw) ? raw : serviceAddress(raw);
+  const url = type === 'wmts' && address === raw && /\.xml(\?|$)|request=getcapabilities/i.test(raw) ? raw
+    : withQuery(address, type === 'wmts' ? { SERVICE: 'WMTS', REQUEST: 'GetCapabilities', VERSION: '1.0.0' } : { SERVICE: 'WMS', REQUEST: 'GetCapabilities', VERSION: '1.1.1' });
+  customSay('Reading the service…'); customLoad.disabled = true;
+  let xml: string;
+  try {
+    const response = await fetch(url, { mode: 'cors', referrerPolicy: 'strict-origin-when-cross-origin' });
+    if (!response.ok) throw new Error(`The service answered ${response.status}.`);
+    xml = await response.text();
+  } catch (error) {
+    customLoad.disabled = false;
+    customSay(error instanceof TypeError ? 'The service did not answer, or does not allow use from other sites (CORS): its maps cannot be shown in this app.' : exceptionMessage(error), 'problem');
+    return;
+  } finally { customLoad.disabled = false; }
+  const chosen = new Set((customEditing?.layers ?? '').split('\n')[0].split(',').filter(Boolean));
+  const option = (kind: 'checkbox' | 'radio', value: string, title: string, detail: string, checked: boolean) => {
+    const label = document.createElement('label'), input = document.createElement('input');
+    input.type = kind; input.name = 'custom-layer-choice'; input.value = value; input.checked = checked;
+    const words = document.createElement('span'); words.textContent = title;
+    if (detail && detail !== title) { const small = document.createElement('small'); small.textContent = detail; words.append(small); }
+    label.append(input, words); return label;
+  };
+  try {
+    if (type === 'wms') {
+      const capabilities = parseWmsCapabilities(xml);
+      customFound = { type, address, wms: { choices: capabilities.layers, formats: capabilities.formats, srs: wmsSrs(capabilities, xml) } };
+      const single = capabilities.layers.length === 1;
+      customList.replaceChildren(...capabilities.layers.map(layer => option('checkbox', layer.name, layer.title, layer.name, single || chosen.has(layer.name))));
+      if (!customAttribution.value && capabilities.attribution) customAttribution.value = capabilities.attribution;
+      if (!customTitle.value && capabilities.title) { customTitle.value = capabilities.title; customAutoTitle = capabilities.title; }
+      if (!capabilities.srs) customSay('This WMS offers neither Web Mercator (EPSG:3857) nor WGS 84 (EPSG:4326), so the app cannot place its maps.', 'problem');
+      else customSay(`${capabilities.layers.length} layers. Tick the ones to show (drawn bottom to top in this order).`);
+    } else {
+      const capabilities = parseWmtsCapabilities(xml, address);
+      customFound = { type, address, wmts: capabilities.layers };
+      const current = customEditing?.layers?.split('\n')[0];
+      customList.replaceChildren(...capabilities.layers.map((layer, i) => option('radio', String(i), layer.title, `${layer.id} · zoom ${layer.minZoom}–${layer.maxZoom}`, layer.id === current || capabilities.layers.length === 1)));
+      if (!customTitle.value && capabilities.title) { customTitle.value = capabilities.title; customAutoTitle = capabilities.title; }
+      customSay(capabilities.layers.length ? `${capabilities.layers.length} layers in Web Mercator tiles${capabilities.skipped ? ` (${capabilities.skipped} others in other coordinate systems left out)` : ''}. Choose one.`
+        : 'This WMTS has no layer in Web Mercator tiles (EPSG:3857); add it as WMS if the provider offers one.', capabilities.layers.length ? '' : 'problem');
+    }
+  } catch (error) { customFound = undefined; customList.hidden = true; customSay(exceptionMessage(error), 'problem'); return; }
+  customList.hidden = !customList.childElementCount;
+}
+// The name follows the chosen layers until it is typed by hand.
+customList.addEventListener('change', () => {
+  customChanged();
+  if (customTitle.value && customTitle.value !== customAutoTitle) return;
+  const titles = Array.from(customList.querySelectorAll<HTMLInputElement>('input:checked')).map(input => input.closest('label')!.querySelector('span')!.firstChild!.textContent ?? '');
+  customAutoTitle = titles.slice(0, 3).join(', ') + (titles.length > 3 ? '…' : '');
+  customTitle.value = customAutoTitle;
+});
+customTitle.addEventListener('input', () => { customAutoTitle = ''; });
+/** The layer as the form describes it, or why it cannot be one yet. */
+function customFromForm(): CustomLayer | string {
+  const type = customType.value as CustomLayerType, url = customUrl.value.trim(), overlay = customRole.value === 'overlay';
+  if (!/^https?:\/\//i.test(url)) return 'Enter the address of the service (https://…).';
+  const base = { id: customEditing?.id ?? newLayerId(), title: customTitle.value.trim(), type, attribution: customAttribution.value.trim(), role: overlay ? 'overlay' as const : 'base' as const, offline: customOffline.checked };
+  if (type === 'xyz') {
+    if (!/\{z\}/i.test(url) || !/\{x\}/i.test(url) || !/\{-?y\}/i.test(url)) return 'A tile URL needs {z}, {x} and {y} in it.';
+    const low = Math.max(0, Math.min(24, Math.round(Number(customMin.value) || 0))), high = Math.max(low, Math.min(24, Math.round(Number(customMax.value) || 19)));
+    return { ...base, title: base.title || new URL(url.replace(/\{[^}]*\}/g, '0')).hostname, url, minZoom: low, maxZoom: high, tileSize: 256 };
+  }
+  if (!customFound || customFound.type !== type) return 'Load the layers of the service first.';
+  const picked = Array.from(customList.querySelectorAll<HTMLInputElement>('input:checked')).map(input => input.value);
+  if (!picked.length) return 'Choose a layer of the service.';
+  if (type === 'wms') {
+    const found = customFound.wms!;
+    if (!found.srs) return 'This WMS offers neither Web Mercator (EPSG:3857) nor WGS 84 (EPSG:4326), so the app cannot place its maps.';
+    // Layers bottom first, in the order the service lists them.
+    const names = found.choices.map(choice => choice.name).filter(name => picked.includes(name));
+    return { ...base, title: base.title || names.join(', '), url: customFound.address, layers: names.join(','), format: pickFormat(found.formats, overlay), srs: found.srs, minZoom: 0, maxZoom: 20, tileSize: 256 };
+  }
+  const choice = customFound.wmts![Number(picked[0])];
+  // The capabilities address is kept with the layer, so editing can read the service again.
+  return { ...base, title: base.title || choice.title, url: choice.url, layers: `${choice.id}\n${url}`, format: choice.format, minZoom: choice.minZoom, maxZoom: choice.maxZoom, tileSize: choice.tileSize, zoomIds: choice.zoomIds };
+}
+/** One image of the layer where the model is, to tell a working service from one that is not. */
+async function checkCustomLayer(service: UnderlayService) {
+  const extent = mapsUsable(true) ? surfaceScene.extent() : undefined;
+  if (!extent) return undefined;
+  const east = (extent[0] + extent[2]) / 2, north = (extent[1] + extent[3]) / 2;
+  let url: string;
+  if (service.kind === 'wms') url = getMapUrl(service, service.layers, [east - 250, north - 250, east + 250, north + 250], 256, 256);
+  else {
+    const [latitude, longitude] = sjtskToWgs84(east, north), zoom = Math.max(service.minZoom ?? 0, Math.min(service.maxZoom, 15));
+    const [x, y] = mercatorPixel(latitude, longitude, zoom, 1);
+    url = tileUrl(service, zoom, Math.floor(x), Math.floor(y));
+  }
+  try {
+    const response = await fetch(url, { mode: 'cors', referrerPolicy: 'strict-origin-when-cross-origin' });
+    const type = response.headers.get('content-type') ?? '';
+    if (response.ok && type.startsWith('image/')) return undefined;
+    const text = await response.text().catch(() => '');
+    const reason = /<(?:ows:)?(?:ServiceException|ExceptionText)[^>]*>([\s\S]*?)<\//.exec(text)?.[1]?.trim();
+    return { blocked: false, message: reason ? `The service says: ${reason.slice(0, 160)}` : `The service answered ${response.status}${type ? ` (${type.split(';')[0]})` : ''} instead of a map image where the model is.` };
+  } catch { return { blocked: true, message: 'The service did not answer, or does not allow use from other sites (CORS): its maps cannot be shown in this app.' }; }
+}
+function dropCustomService(id: string) {
+  const index = UNDERLAY_SERVICES.findIndex(item => item.id === id);
+  if (index < 0) return;
+  if (mapLayers.get(id)?.on) setMapLayer(id, false);
+  UNDERLAY_SERVICES.splice(index, 1); mapLayers.delete(id);
+  layerList.querySelector(`.map-layer[data-layer="${id}"]`)?.remove();
+  reorderLayers();
+}
+/** Layers shown keep their drawing order after a layer joins or leaves the list (overlays over base maps). */
+function reorderLayers() {
+  UNDERLAY_SERVICES.forEach((service, order) => { const state = mapLayers.get(service.id); if (state?.on) surfaceScene.setLayer(service.id, order, state.opacity); });
+}
+function addCustomService(layer: CustomLayer) {
+  const service = customService(layer);
+  insertService(service); mapLayers.set(service.id, { on: false, opacity: service.opacity }); addLayerRow(service);
+  reorderLayers();
+  return service;
+}
+customSave.addEventListener('click', async () => {
+  const layer = customFromForm();
+  if (typeof layer === 'string') { customSay(layer, 'problem'); return; }
+  const service = customService(layer);
+  if (!customWarned) {
+    customSave.disabled = true; customSay('Checking the service…');
+    const problem = await checkCustomLayer(service).finally(() => { customSave.disabled = false; });
+    if (problem) {
+      customSay(problem.message + (problem.blocked ? '' : ' Tap Add anyway to keep it.'), 'problem');
+      if (!problem.blocked) { customWarned = true; customSave.textContent = 'Add anyway'; }
+      return;
+    }
+  }
+  const all = customLayers(), old = customEditing;
+  const changed = old && (old.url !== layer.url || old.layers !== layer.layers || old.format !== layer.format || old.srs !== layer.srs || old.role !== layer.role);
+  if (old) { dropCustomService(old.id); if (changed) void forgetStoredUnderlaysOf(old.id).catch(() => undefined); }
+  const kept = saveCustomLayers(old ? all.map(item => item.id === old.id ? layer : item) : [...all, layer]);
+  addCustomService(layer);
+  customDialog.close();
+  announce(`${layer.title} ${old ? 'saved' : 'added to the map layers'}${kept ? '' : ' for this session only: the browser could not keep it'}.`);
+  if (mapsUsable(true)) setMapLayer(layer.id, true);
+});
+customField<HTMLButtonElement>('export').addEventListener('click', () => {
+  const layers = customLayers();
+  if (!layers.length) { customSay('No map layers of your own yet.', 'problem'); return; }
+  download('loch-map-layers.json', layersFile(layers), 'application/json');
+  customSay(`${layers.length} map layer${layers.length === 1 ? '' : 's'} exported: open the file in loch.js on another device (Import…) to add them there.`, 'fine');
+});
+const customFile = customField<HTMLInputElement>('file');
+customField<HTMLButtonElement>('import').addEventListener('click', () => customFile.click());
+customFile.addEventListener('change', async () => {
+  const file = customFile.files?.[0]; customFile.value = '';
+  if (!file) return;
+  try {
+    const all = customLayers(), added = readLayersFile(await file.text(), all);
+    saveCustomLayers([...all, ...added]);
+    for (const layer of added) addCustomService(layer);
+    customSay(added.length ? `${added.length} map layer${added.length === 1 ? '' : 's'} added: ${added.map(layer => layer.title).join(', ')}.` : 'All layers in this file are here already.', 'fine');
+  } catch (error) { customSay(`${file.name}: ${exceptionMessage(error)}`, 'problem'); }
 });
 
 for (const [button, mode] of [['#surface-maps', 'main'], ['#surface-other-maps', 'other']] as const) document.querySelector<HTMLButtonElement>(button)!.addEventListener('click', () => {

@@ -54,7 +54,9 @@ export type XyzService = ServiceBase & {
    * (EPSG:3857 when the service offers it, else EPSG:4326, exact enough within a tile), so
    * the WMS is shown, saved and used offline exactly like the tile maps.
    */
-  wms?: { url: string; layers: string; format: string; srs?: string };
+  wms?: { url: string; layers: string; format: string; srs?: string; transparent?: boolean };
+  /** WMTS: the tile matrix identifier for each zoom, where it is not the zoom itself. */
+  zoomIds?: Record<number, string>;
   /** The service needs the user's own API key, put into the URL as {apikey}. */
   apiKey?: 'mapy';
 };
@@ -106,6 +108,12 @@ export function tileGround(latitude: number, tile: number, zoom: number) {
   return 2 * Math.PI * EARTH * Math.cos(latitude * Math.PI / 180) / tile / 2 ** zoom;
 }
 
+/** The address with more query parameters (after its own, if it has some). */
+export function withQuery(url: string, params: Record<string, string> | URLSearchParams) {
+  const query = (params instanceof URLSearchParams ? params : new URLSearchParams(params)).toString();
+  const base = url.replace(/[?&]+$/, '');
+  return `${base}${base.includes('?') ? '&' : '?'}${query}`;
+}
 /** WMS 1.1.1 GetMap (x,y axis order for SRS, whatever the CRS definition says). */
 export function getMapUrl(service: WmsService, layers: string, bbox: Extent, width: number, height: number) {
   const params = new URLSearchParams({
@@ -113,7 +121,7 @@ export function getMapUrl(service: WmsService, layers: string, bbox: Extent, wid
     BBOX: bbox.map(v => v.toFixed(2)).join(','), WIDTH: String(width), HEIGHT: String(height), FORMAT: service.format,
     TRANSPARENT: service.transparent ? 'TRUE' : 'FALSE', BGCOLOR: '0xFFFFFF',
   });
-  return `${service.url}?${params}`;
+  return withQuery(service.url, params);
 }
 
 /**
@@ -141,7 +149,7 @@ function discoverLayers(service: WmsService, signal?: AbortSignal) {
   if (!service.discover) return Promise.resolve(service.layers);
   let found = discovered.get(service.id);
   if (!found) {
-    found = fetch(`${service.url}?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities`, { signal })
+    found = fetch(withQuery(service.url, { SERVICE: 'WMS', VERSION: '1.1.1', REQUEST: 'GetCapabilities' }), { signal })
       .then(async response => response.ok ? capabilityLayers(await response.text()) ?? service.layers : service.layers)
       .catch(() => service.layers);
     discovered.set(service.id, found);
@@ -440,7 +448,9 @@ export function nearestPointGap(points: Float64Array) {
 /** The tile URL (with key) for a tile of a service. */
 export function tileUrl(service: XyzService, zoom: number, x: number, y: number, apiKey = '') {
   if (service.wms) return wmsTileUrl(service.wms, service.tileSize, zoom, x, y);
-  return tileTemplate(service).url.replace('{z}', String(zoom)).replace('{x}', String(x)).replace('{y}', String(y)).replace('{apikey}', encodeURIComponent(apiKey));
+  // Also the usual extras of tile URLs: {s} subdomains, {-y} rows from the south (TMS), {r} retina.
+  return tileTemplate(service).url.replace('{z}', service.zoomIds?.[zoom] ?? String(zoom)).replace('{x}', String(x)).replace('{y}', String(y))
+    .replace('{-y}', String(2 ** zoom - 1 - y)).replace('{s}', 'abc'[(x + y) % 3]).replace('{r}', '').replace('{apikey}', encodeURIComponent(apiKey));
 }
 /** WMS GetMap (1.1.1) for the area of a Web Mercator tile. */
 export function wmsTileUrl(wms: NonNullable<XyzService['wms']>, size: number, zoom: number, x: number, y: number) {
@@ -457,7 +467,8 @@ export function wmsTileUrl(wms: NonNullable<XyzService['wms']>, size: number, zo
     SERVICE: 'WMS', VERSION: '1.1.1', REQUEST: 'GetMap', LAYERS: wms.layers, STYLES: '', SRS: srs,
     BBOX: bbox.map(v => v.toFixed(srs === 'EPSG:4326' ? 9 : 3)).join(','), WIDTH: String(size), HEIGHT: String(size), FORMAT: wms.format,
   });
-  return `${wms.url}?${params}`;
+  if (wms.transparent) params.set('TRANSPARENT', 'TRUE');
+  return withQuery(wms.url, params);
 }
 /**
  * The one layer to ask an imagery WMS for: the root when it is named (the whole service),
@@ -482,7 +493,7 @@ export function imageryLayer(xml: string) {
 export async function prepareWms(wms: NonNullable<XyzService['wms']>, signal?: AbortSignal) {
   if (wms.layers) return;
   try {
-    const response = await fetch(`${wms.url}?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities`, { signal, mode: 'cors', referrerPolicy: 'strict-origin-when-cross-origin' });
+    const response = await fetch(withQuery(wms.url, { SERVICE: 'WMS', VERSION: '1.1.1', REQUEST: 'GetCapabilities' }), { signal, mode: 'cors', referrerPolicy: 'strict-origin-when-cross-origin' });
     const xml = response.ok ? await response.text() : '';
     wms.layers = imageryLayer(xml) ?? '0';
     const systems = new Set([...xml.matchAll(/<(?:SRS|CRS)>([^<]+)<\/(?:SRS|CRS)>/g)].flatMap(match => match[1].trim().split(/\s+/)).map(code => code.toUpperCase()));
