@@ -11,9 +11,11 @@ type Host = { capture(): LxaCamera; walker(): boolean; apply(pose: PresentationP
   /** Overall speed (1 = as saved): every duration is divided by it for playing and exporting; the file keeps its own. */
   speed?(): number;
   /** A place picked in the model (S-JTSK), for a label; undefined when cancelled. */
-  pick?(): Promise<[number, number, number] | undefined> };
+  pick?(): Promise<[number, number, number] | undefined>;
+  /** The open model's name, offered as the animation's file name until it has one of its own. */
+  modelName?(): string };
 export function initializePresentation(host: Host) {
-  let document = Presentation.create(), timeline = new PresentationTimeline([], true), filename = 'presentation.lxa', dirty = false, appliedScene = -1;
+  let document = Presentation.create(), timeline = new PresentationTimeline([], true), filename = '', dirty = false, appliedScene = -1;
   const panel = globalThis.document.querySelector<HTMLDialogElement>('#presentation-panel')!;
   const panelToggle = globalThis.document.querySelector<HTMLButtonElement>('#animation-toggle')!;
   const list = globalThis.document.querySelector<HTMLSelectElement>('#presentation-views')!;
@@ -68,7 +70,7 @@ export function initializePresentation(host: Host) {
     labelList.replaceChildren(...labels.map((label, index) => {
       const option = globalThis.document.createElement('option'); option.value = String(index);
       const timing = `${label.delay ? ` +${label.delay} s` : ''}${label.length ? ` for ${label.length} s` : ''}`;
-      option.textContent = `${label.text || '(icon only)'} · ${label.from === label.to ? viewName(label.from) : `${viewName(label.from)} – ${viewName(label.to)}`}${timing}`;
+      option.textContent = `${label.title || label.text.split('\n').find(line => line.trim()) || '(icon only)'} · ${label.from === label.to ? viewName(label.from) : `${viewName(label.from)} – ${viewName(label.to)}`}${timing}`;
       return option;
     }));
     labelList.selectedIndex = Math.max(-1, Math.min(selected, labels.length - 1));
@@ -77,23 +79,65 @@ export function initializePresentation(host: Host) {
     if (!labelDialog) return;
     labelEditing = index;
     for (const name of ['from', 'to']) labelField(name).replaceChildren(...timeline.views.map((view, i) => new Option(view.name, String(i))));
-    labelField('text').value = label.text; labelField('icon').value = label.icon;
+    labelField('text').value = label.text; labelField('heading').value = label.title ?? ''; labelField('icon').value = label.icon;
+    labelField('dx').value = String(label.offset?.[0] ?? 0); labelField('dy').value = String(label.offset?.[1] ?? 0);
     labelField('from').value = String(label.from); labelField('to').value = String(label.to);
     (['x', 'y', 'z'] as const).forEach((axis, i) => { labelField(axis).value = label.position[i].toFixed(2); });
     labelField('hide').checked = label.hide !== false;
     labelField('delay').value = label.delay ? String(label.delay) : ''; labelField('length').value = label.length ? String(label.length) : '';
+    labelDraft = label;
     labelDialog.showModal();
   }
-  labelDialog?.querySelector('form')!.addEventListener('submit', event => {
-    event.preventDefault(); if (!(event.currentTarget as HTMLFormElement).reportValidity()) return;
+  /** The label as the dialog describes it now. */
+  function labelFromForm(): AnimationLabel {
     const from = Number(labelField('from').value), to = Number(labelField('to').value), icon = labelField('icon').value as LabelIcon;
-    const label: AnimationLabel = { text: labelField('text').value.trim(), icon: LABEL_ICONS.includes(icon) ? icon : 'peak',
+    const label: AnimationLabel = { text: labelField('text').value.replace(/\r\n?/g, '\n').replace(/^\s*\n|\s+$/g, ''), icon: LABEL_ICONS.includes(icon) ? icon : 'peak',
       position: (['x', 'y', 'z'] as const).map(axis => labelField(axis).valueAsNumber) as [number, number, number], from: Math.min(from, to), to: Math.max(from, to),
       hide: labelField('hide').checked };
+    const heading = labelField('heading').value.trim();
+    if (heading) label.title = heading;
+    const dx = Math.round(labelField('dx').valueAsNumber || 0), dy = Math.round(labelField('dy').valueAsNumber || 0);
+    if (dx || dy) label.offset = [dx, dy];
     const delay = labelField('delay').valueAsNumber, length = labelField('length').valueAsNumber;
     if (delay > 0) label.delay = delay;
     if (length > 0) label.length = length;
-    if (!label.text && label.icon === 'none') { labelField('text').setCustomValidity('A text, or an icon'); labelField('text').reportValidity(); labelField('text').setCustomValidity(''); return; }
+    return label;
+  }
+  /** The label being edited, drawn in the view as it changes (while the dialog is open). */
+  let labelDraft: AnimationLabel | undefined, labelPicking = false;
+  const updateDraft = () => { if (labelDialog?.open) { const label = labelFromForm(); if (label.position.every(Number.isFinite)) labelDraft = label; } };
+  labelDialog?.addEventListener('input', updateDraft);
+  labelDialog?.addEventListener('change', updateDraft);
+  labelDialog?.addEventListener('close', () => { if (!labelPicking) labelDraft = undefined; });
+  // Arrows move the card by 10 px (1 px with Shift); Reset puts it back above the place.
+  labelDialog?.querySelector('.label-shift-pad')?.addEventListener('click', event => {
+    const button = (event.target as Element).closest<HTMLButtonElement>('button[data-shift]');
+    if (!button) return;
+    const step = (event as MouseEvent).shiftKey ? 1 : 10;
+    if (button.dataset.shift === 'reset') { labelField('dx').value = '0'; labelField('dy').value = '0'; }
+    else {
+      const [right, up] = button.dataset.shift!.split(',').map(Number);
+      labelField('dx').value = String((Math.round(labelField('dx').valueAsNumber) || 0) + right * step);
+      labelField('dy').value = String((Math.round(labelField('dy').valueAsNumber) || 0) + up * step);
+    }
+    updateDraft();
+  });
+  // Another place for the label: the dialog steps aside while it is picked, then comes back as it was.
+  labelDialog?.querySelector('#label-pick')?.addEventListener('click', () => {
+    if (!host.pick || !labelDialog) return;
+    const kept = labelFromForm(), editing = labelEditing;
+    labelPicking = true; labelDialog.close(); labelPicking = false;
+    labelDraft = kept;
+    void host.pick().then(position => { openLabel(position ? { ...kept, position } : kept, editing); });
+  });
+  // Ctrl+Enter applies (Enter alone starts a new line of the text).
+  labelField('text').addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); labelDialog!.querySelector('form')!.requestSubmit(); }
+  });
+  labelDialog?.querySelector('form')!.addEventListener('submit', event => {
+    event.preventDefault(); if (!(event.currentTarget as HTMLFormElement).reportValidity()) return;
+    const label = labelFromForm();
+    if (!label.text && !label.title && label.icon === 'none') { labelField('text').setCustomValidity('A text, a heading or an icon'); labelField('text').reportValidity(); labelField('text').setCustomValidity(''); return; }
     const labels = document.labels();
     if (labelEditing < 0) labels.push(label); else labels[labelEditing] = label;
     document.setLabels(labels); dirty = true; title.textContent = 'Animation *';
@@ -119,15 +163,17 @@ export function initializePresentation(host: Host) {
    */
   function labelsAt(seconds?: number): PositionLabel[] {
     const labels = document.labels();
+    // The label being edited as the dialog has it (a new one at the end).
+    if (labelDraft && seconds === undefined && !player.playing) { if (labelEditing < 0) labels.push(labelDraft); else labels[labelEditing] = labelDraft; }
     if (!labels.length || !timeline.views.length) return [];
     const time = seconds ?? (player.playing ? player.time : undefined);
     if (time === undefined) {
       const selected = list.selectedIndex;
       if (!panel.open || selected < 0) return [];
       return labels.map((label, index) => ({ label, index })).filter(({ label }) => label.from <= selected && selected <= label.to)
-        .map(({ label, index }) => ({ name: label.text, position: [...label.position] as [number, number, number], icon: label.icon, alpha: 1, key: String(index), hide: label.hide !== false }));
+        .map(({ label, index }) => ({ name: label.text, title: label.title, offset: label.offset, position: [...label.position] as [number, number, number], icon: label.icon, alpha: 1, key: String(index), hide: label.hide !== false }));
     }
-    return labels.map((label, index) => ({ name: label.text, position: [...label.position] as [number, number, number], icon: label.icon,
+    return labels.map((label, index) => ({ name: label.text, title: label.title, offset: label.offset, position: [...label.position] as [number, number, number], icon: label.icon,
       alpha: timeline.labelAlpha(label, time), key: String(index), hide: label.hide !== false })).filter(label => label.alpha > 0);
   }
 
@@ -209,7 +255,7 @@ export function initializePresentation(host: Host) {
   globalThis.document.querySelector('#presentation-update')!.addEventListener('click', () => mutate(() => document.update(list.selectedIndex, host.capture(), host.walker(), captureSceneSettings())));
   globalThis.document.querySelector('#presentation-delete')!.addEventListener('click', () => mutate(() => { document.remove(list.selectedIndex); }));
   for (const [id, delta] of [['up', -1], ['down', 1]] as const) globalThis.document.querySelector(`#presentation-${id}`)!.addEventListener('click', () => mutate(() => document.move(list.selectedIndex, delta)));
-  globalThis.document.querySelector('#presentation-new')!.addEventListener('click', () => mutate(() => { document = Presentation.create(); filename = 'presentation.lxa'; return -1; }));
+  globalThis.document.querySelector('#presentation-new')!.addEventListener('click', () => mutate(() => { document = Presentation.create(); filename = ''; return -1; }));
   for (const control of [loop, sceneChanges]) control.addEventListener('change', () => mutate(() => { document.loop = loop.checked; document.sceneChanges = sceneChanges.checked; }));
   caption?.addEventListener('input', () => { document.caption = caption.value; dirty = true; title.textContent = 'Animation *'; });
   caption?.addEventListener('keydown', event => event.stopPropagation());
@@ -253,8 +299,9 @@ export function initializePresentation(host: Host) {
   let captured = false, failed = false;
   const save = globalThis.document.querySelector<HTMLButtonElement>('#presentation-save')!;
   save.addEventListener('click', () => { captured = failed = false; });
-  initializeSaveFile(save, async () => { captured = true; return new Blob([document.xml()], { type: 'application/xml' }); }, () => filename,
+  initializeSaveFile(save, async () => { captured = true; return new Blob([document.xml()], { type: 'application/xml' }); }, () => filename || `${host.modelName?.() || 'presentation'}.lxa`,
     error => { failed = true; host.error(error); }, () => { if (captured && !failed) dirty = false; rebuild(); }, () => 'lxa');
+  // A new animation is offered under the model's name; one opened from a file keeps that file's name.
   function escape(event: KeyboardEvent) {
     const own = (event.currentTarget as Document | null) ?? globalThis.document;
     if (event.key !== 'Escape' || own.querySelector('dialog:modal')) return;

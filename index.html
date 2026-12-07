@@ -214,7 +214,8 @@
   <label><input id="presentation-loop" type="checkbox" checked/> Loop animation</label><label><input id="presentation-scene-changes" type="checkbox"/> Scene changes</label>
   <input id="presentation-file" type="file" accept=".lxa,.xml" hidden/>
 </dialog><dialog id="label-dialog" aria-labelledby="label-title"><h2 id="label-title">Animation label</h2><form>
-  <label>Text <input id="label-text" type="text" autocomplete="off" maxlength="200" placeholder="e.g. Krakova hola 1752 m"/></label>
+  <label>Heading <input id="label-heading" type="text" autocomplete="off" maxlength="200" placeholder="optional, in bold"/></label>
+  <label class="label-text">Text <textarea id="label-text" rows="3" maxlength="1000" placeholder="e.g. Krakova hola 1752 m (Enter: new line)"></textarea></label>
   <label>Icon <select id="label-icon"><option value="peak">Peak</option><option value="entrance">Cave entrance</option><option value="spring">Spring</option><option value="sinkhole">Sinkhole</option><option value="point">Point</option><option value="none">Text only</option></select></label>
   <label>Shown from view <select id="label-from"></select></label>
   <label>through view <select id="label-to" title="Shown until the camera reaches the view after this one"></select></label>
@@ -223,6 +224,10 @@
   <label>X (east, S-JTSK) <input id="label-x" type="number" step="any" required/></label>
   <label>Y (north, S-JTSK) <input id="label-y" type="number" step="any" required/></label>
   <label>Z (m) <input id="label-z" type="number" step="any" required/></label>
+  <div class="label-place"><button id="label-pick" type="button">Pick the place in the model…</button></div>
+  <div class="label-shift"><span>Move the card</span>
+    <span class="label-shift-pad"><button type="button" data-shift="-1,0" aria-label="Left">◀</button><button type="button" data-shift="0,1" aria-label="Up">▲</button><button type="button" data-shift="0,-1" aria-label="Down">▼</button><button type="button" data-shift="1,0" aria-label="Right">▶</button><button type="button" data-shift="reset" title="Back above the place">Reset</button></span>
+    <span class="label-shift-values"><label>right <input id="label-dx" type="number" step="1" value="0"/></label><label>up <input id="label-dy" type="number" step="1" value="0"/></label> px</span></div>
   <label class="label-check"><input id="label-hide" type="checkbox" checked/> Hide behind terrain</label>
   <div class="image-save-actions"><button id="label-cancel" type="button">Cancel</button><button type="submit">Apply</button></div>
 </form></dialog><dialog id="presentation-edit-dialog" aria-labelledby="presentation-edit-title"><h2 id="presentation-edit-title">Edit animation view</h2><form>

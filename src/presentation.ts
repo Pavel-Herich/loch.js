@@ -10,7 +10,14 @@ export const LABEL_ICONS: LabelIcon[] = ['peak', 'entrance', 'spring', 'sinkhole
  * arrival at view `from` until it reaches the view after `to` (indices), fading in and out; or
  * from `delay` seconds after that arrival, for `length` seconds (e.g. during a hold).
  */
-export type AnimationLabel = { text: string; icon: LabelIcon; position: [number, number, number]; from: number; to: number;
+export type AnimationLabel = {
+  /** The text; Enter starts a new line. */
+  text: string;
+  /** A bold heading above the text (optional). */
+  title?: string;
+  icon: LabelIcon; position: [number, number, number]; from: number; to: number;
+  /** The card moved from its place above the anchor: px right and up. */
+  offset?: [number, number];
   /** Hidden while terrain stands between it and the camera (true unless stored as false). */
   hide?: boolean;
   /** Seconds after the arrival at `from` it appears (0: on arrival). */
@@ -53,7 +60,9 @@ export class Presentation {
     return children(this.root).filter(node => node.tagName === 'LochJsLabel').map(node => {
       const index = (name: string) => Math.max(0, Math.min(Math.max(0, count - 1), integer(node.getAttribute(name))));
       const icon = node.getAttribute('icon') as LabelIcon;
-      return { text: node.getAttribute('text') ?? '', icon: LABEL_ICONS.includes(icon) ? icon : 'peak',
+      const dx = Number(node.getAttribute('dx')) || 0, dy = Number(node.getAttribute('dy')) || 0;
+      return { text: node.getAttribute('text') ?? '', ...(node.getAttribute('title') ? { title: node.getAttribute('title')! } : {}),
+        ...(dx || dy ? { offset: [dx, dy] as [number, number] } : {}), icon: LABEL_ICONS.includes(icon) ? icon : 'peak',
         position: (['x', 'y', 'z'] as const).map(axis => Number(node.getAttribute(axis)) || 0) as [number, number, number],
         from: Math.min(index('from'), index('to')), to: Math.max(index('from'), index('to')), hide: node.getAttribute('hide') !== 'false',
         ...(Number(node.getAttribute('delay')) > 0 ? { delay: Number(node.getAttribute('delay')) } : {}),
@@ -66,6 +75,8 @@ export class Presentation {
       const node = this.document.createElement('LochJsLabel');
       for (const [name, value] of Object.entries({ text: label.text, icon: label.icon, x: label.position[0].toFixed(3), y: label.position[1].toFixed(3),
         z: label.position[2].toFixed(3), from: label.from, to: label.to, hide: label.hide !== false })) node.setAttribute(name, String(value));
+      if (label.title?.trim()) node.setAttribute('title', label.title.trim());
+      if (label.offset && (label.offset[0] || label.offset[1])) { node.setAttribute('dx', String(Math.round(label.offset[0]))); node.setAttribute('dy', String(Math.round(label.offset[1]))); }
       if (label.delay && label.delay > 0) node.setAttribute('delay', String(label.delay));
       if (label.length && label.length > 0) node.setAttribute('length', String(label.length));
       this.root.appendChild(node);
@@ -146,7 +157,9 @@ export class Presentation {
     this.root.insertBefore(node, delta < 0 ? other : other.nextSibling); return index + delta;
   }
   xml() {
-    const xml = new XMLSerializer().serializeToString(this.document);
+    // Line breaks in label texts stay line breaks (browsers that write them raw would let them turn into spaces).
+    const xml = new XMLSerializer().serializeToString(this.document)
+      .replace(/<LochJsLabel\b[^>]*>/g, tag => tag.replace(/\r/g, '&#13;').replace(/\n/g, '&#10;').replace(/\t/g, '&#9;'));
     return /^<\?xml\b/.test(xml) ? xml : `<?xml version="1.0" encoding="UTF-8"?>\n${xml}`;
   }
 }

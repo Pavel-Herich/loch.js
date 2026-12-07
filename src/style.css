@@ -566,3 +566,15 @@ body.light-view .webtopo-more,body.light-view .webtopo-head span{color:#4d6575}
 .map-layer .layer-edit{display:block;margin:0 .7rem .4rem auto;padding:.2rem .5rem;font-size:.75rem;background:transparent;border:1px solid #3c5668;color:#b8ccd9;border-radius:6px}
 .map-layer .layer-tools{display:flex;justify-content:flex-end;gap:6px;padding:0 .7rem .4rem}
 .map-layer .layer-tools button{width:auto;margin:0}
+/* Animation label dialog: scrolls on small screens; the view shows the label as it is edited. */
+#label-dialog{max-height:calc(100dvh - 24px);overflow-y:auto;overscroll-behavior:contain}
+#label-dialog::backdrop{background:#0004}
+#label-dialog label.label-text{align-items:flex-start}
+#label-dialog textarea{width:220px;max-width:60%;min-height:4.2em;padding:6px;background:#09131c;color:inherit;border:1px solid #678599;border-radius:4px;font:inherit;resize:vertical}
+#label-dialog .label-place{display:flex;justify-content:flex-end;margin:4px 0 10px}
+#label-dialog .label-shift{display:grid;grid-template-columns:1fr auto;gap:6px 12px;align-items:center;margin:10px 0}
+#label-dialog .label-shift-pad{display:flex;gap:4px;justify-content:flex-end}
+#label-dialog .label-shift-pad button{min-width:34px;padding:4px 6px}
+#label-dialog .label-shift-values{grid-column:1/-1;display:flex;gap:10px;justify-content:flex-end;align-items:center;font-size:.9rem}
+#label-dialog .label-shift-values label{margin:0;gap:6px}
+#label-dialog .label-shift-values input{width:5.5em;max-width:none}

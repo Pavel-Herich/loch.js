@@ -3380,6 +3380,7 @@ function setSpeed(value: number) {
 setSpeed(speed);
 const presentation = initializePresentation({
   speed: () => speed,
+  modelName: () => plainFileName(plainTitle() || modelKey.split('|')[0] || ''),
   pick: () => new Promise(resolve => {
     labelPick?.(); labelPick = resolve;
     pivotHint.textContent = 'Click the place for the label: a wall, the surface, a centreline shot or a symbol · Esc cancels'; pivotHint.hidden = false;

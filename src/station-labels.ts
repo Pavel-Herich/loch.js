@@ -15,7 +15,9 @@ export type StationMarker = 'entrance' | 'fixed' | 'continuation';
  */
 export type PositionLabel = { name: string; position: [number, number, number]; icon?: 'none' | 'peak' | 'entrance' | 'spring' | 'sinkhole' | 'point'; alpha?: number;
   /** An animation label's identity (for fading behind terrain) and whether terrain hides it. */
-  key?: string; hide?: boolean };
+  key?: string; hide?: boolean;
+  /** An animation label's heading and the card's shift (px right, up). */
+  title?: string; offset?: [number, number] };
 const markerScale = (marker: StationMarker) => marker === 'fixed' ? 1 / 3 : .7;
 
 /** Smallest symbol size (entrances, field objects, SHP points), as a fraction of full size. */
@@ -158,7 +160,7 @@ export class StationLabels {
     // Animation labels first, so nothing hides them.
     for (const label of additional) {
       if (!label.icon || !(label.alpha ?? 1) || !project(label)) continue;
-      const box = drawLabelCard(context, label.name, label.icon, screenX, screenY, width, height, label.alpha ?? 1, whiteBackground);
+      const box = drawLabelCard(context, label.name, label.icon, screenX, screenY, width, height, label.alpha ?? 1, whiteBackground, { title: label.title, offset: label.offset });
       const x = Math.max(0, box.left), top = Math.max(0, box.top);
       this.occupancy.reserve(x, top, Math.min(width, box.right) - x, Math.min(height, box.bottom) - top);
     }
