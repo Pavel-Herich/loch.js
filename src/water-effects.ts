@@ -9,6 +9,8 @@ import { curveHandles, drape, sampleCurve, sampleFlat, type Vec3 } from './water
  */
 export type ShownEffect = { effect: AnimationEffect; alpha: number; key: string };
 type HeightAt = (east: number, north: number) => number | undefined;
+/** Whether the terrain hides a place (S-JTSK) from the camera; `key` changes when the view does. */
+export type Occlusion = { key: string; hides(point: [number, number, number]): boolean };
 
 /**
  * Drizzle, light, moderate, heavy, downpour: drops (per m of the area's side) and how fast they
@@ -66,7 +68,7 @@ export function rainHeight(effect: AnimationEffect) {
   return effect.height && effect.height > 0 ? effect.height : Math.max(15, Math.min(400, Math.sqrt(planArea(effect.points)) * .35));
 }
 
-interface Item { object: THREE.Object3D; update(seconds: number, alpha: number): void; dispose(): void; through?: boolean }
+interface Item { object: THREE.Object3D; update(seconds: number, alpha: number, occlusion?: Occlusion): void; dispose(): void; through?: boolean }
 
 function rainItem(effect: AnimationEffect, origin: THREE.Vector3, heightAt: HeightAt, seed: number): Item {
   const outline = effect.points.map(([x, y, z]) => [x - origin.x, y - origin.y, z - origin.z]);
@@ -143,7 +145,11 @@ function flowItem(effect: AnimationEffect, origin: THREE.Vector3, heightAt: Heig
   });
   const bandGeometry = new THREE.BufferGeometry();
   bandGeometry.setAttribute('position', new THREE.BufferAttribute(band, 3)); bandGeometry.setIndex(index);
-  const bandMaterial = new THREE.MeshBasicMaterial({ color: deep, transparent: true, opacity: .45, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  // Per-vertex alpha: the band fades where the terrain hides it.
+  const bandColours = new Float32Array(line.length * 8);
+  for (let i = 0; i < line.length * 2; i++) bandColours.set([1, 1, 1, 1], i * 4);
+  bandGeometry.setAttribute('color', new THREE.BufferAttribute(bandColours, 4));
+  const bandMaterial = new THREE.MeshBasicMaterial({ color: deep, vertexColors: true, transparent: true, opacity: .45, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const water = new THREE.Mesh(bandGeometry, bandMaterial);
   // Under the surface, shown through the transparent terrain as the cave is: drawn before it.
   const through = effect.ground !== 'surface' && effect.through !== false;
@@ -167,16 +173,35 @@ function flowItem(effect: AnimationEffect, origin: THREE.Vector3, heightAt: Heig
   streaks.frustumCulled = false; streaks.renderOrder = through ? -1 : 6;
   const group = new THREE.Group(); group.add(water, streaks);
   const head = new THREE.Vector3(), tail = new THREE.Vector3(), fade = Math.min(total * .06, width * 3);
+  // Hidden behind the terrain: tested at up to 160 places along the line, again only when the view changes.
+  const hiding = effect.hide !== false, every = Math.max(1, Math.ceil(line.length / 160));
+  const checks = line.map((_, i) => i).filter(i => i % every === 0 || i === line.length - 1);
+  let seenKey = '', seen = new Float32Array(line.length).fill(1);
+  const visibility = (occlusion?: Occlusion) => {
+    if (!hiding || !occlusion || occlusion.key === seenKey) return false;
+    seenKey = occlusion.key;
+    const at = checks.map(i => occlusion.hides([line[i].x + origin.x, line[i].y + origin.y, line[i].z + origin.z]) ? 0 : 1);
+    seen = new Float32Array(line.length);
+    for (let k = 0; k < checks.length; k++) {
+      const from = checks[k], to = checks[Math.min(checks.length - 1, k + 1)];
+      for (let i = from; i <= to; i++) seen[i] = to === from ? at[k] : at[k] + (at[Math.min(checks.length - 1, k + 1)] - at[k]) * (i - from) / (to - from);
+    }
+    for (let i = 0; i < line.length; i++) { bandColours[i * 8 + 3] = seen[i]; bandColours[i * 8 + 7] = seen[i]; }
+    bandGeometry.attributes.color.needsUpdate = true;
+    return true;
+  };
+  const seenAt = (s: number) => { let i = 1; while (i < along.length - 1 && along[i] < s) i++; return seen[i]; };
   return {
     object: group, through,
-    update(seconds, alpha) {
+    update(seconds, alpha, occlusion) {
+      visibility(occlusion);
       bandMaterial.opacity = .45 * alpha; material.opacity = alpha;
       for (let i = 0; i < count; i++) {
         const s = ((start[i] + seconds * speed * pace[i]) % total + total) % total;
         at(s, lateral[i], head).z += .06; at(Math.max(0, s - streak), lateral[i], tail).z += .06;
         positions.set([head.x, head.y, head.z, tail.x, tail.y, tail.z], i * 6);
         // Streaks fade in at the source and out at the end.
-        const ends = Math.max(0, Math.min(1, s / fade, (total - s) / fade));
+        const ends = Math.max(0, Math.min(1, s / fade, (total - s) / fade)) * (hiding ? seenAt(s) : 1);
         colours.set([foam.r, foam.g, foam.b, .9 * ends, deep.r, deep.g, deep.b, .25 * ends], i * 8);
       }
       geometry.attributes.position.needsUpdate = true; geometry.attributes.color.needsUpdate = true;
@@ -191,13 +216,13 @@ export class WaterEffects {
   readonly under = new THREE.Group();
   get shown() { return this.items.size > 0; }
   get through() { return this.under.children.length > 0; }
-  private items = new Map<string, { item: Item; build: string; seconds?: number; alpha?: number }>();
+  private items = new Map<string, { item: Item; build: string; seconds?: number; alpha?: number; view?: string }>();
   constructor() { this.group.name = 'water-effects'; this.under.name = 'water-under-surface'; }
   /**
    * Shows these effects at this moment (seconds of the animation's clock); returns whether
    * anything changed, so the view must be drawn again (not while the water stands still).
    */
-  show(effects: ShownEffect[], seconds: number, origin: THREE.Vector3, heightAt: HeightAt) {
+  show(effects: ShownEffect[], seconds: number, origin: THREE.Vector3, heightAt: HeightAt, occlusion?: Occlusion) {
     let changed = false;
     const keep = new Set<string>();
     for (const { effect, alpha, key } of effects) {
@@ -210,7 +235,7 @@ export class WaterEffects {
         this.items.set(key, entry); (entry.item.through ? this.under : this.group).add(entry.item.object);
       }
       const shown = Math.max(0, Math.min(1, alpha));
-      if (entry.seconds !== seconds || entry.alpha !== shown) { entry.item.update(seconds, shown); entry.seconds = seconds; entry.alpha = shown; changed = true; }
+      if (entry.seconds !== seconds || entry.alpha !== shown || entry.view !== occlusion?.key) { entry.item.update(seconds, shown, occlusion); entry.seconds = seconds; entry.alpha = shown; entry.view = occlusion?.key; changed = true; }
       keep.add(key);
     }
     for (const [key, entry] of this.items) if (!keep.has(key)) { entry.item.object.removeFromParent(); entry.item.dispose(); this.items.delete(key); changed = true; }

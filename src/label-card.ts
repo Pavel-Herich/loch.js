@@ -3,10 +3,10 @@
  * card with a coloured badge (the icon in white) and the text. On a light (white) background the
  * card is light with dark text. While a label fades in it also rises a little into place.
  */
-export type CardIcon = 'none' | 'peak' | 'entrance' | 'spring' | 'sinkhole' | 'point';
+export type CardIcon = 'none' | 'peak' | 'entrance' | 'spring' | 'sinkhole' | 'ponor' | 'point';
 
 const ACCENT: Record<CardIcon, string> = {
-  peak: '#c4573f', entrance: '#3f8f5a', spring: '#2a7fc9', sinkhole: '#8a6640', point: '#c9971c', none: '#5f7d92',
+  peak: '#c4573f', entrance: '#3f8f5a', spring: '#2a7fc9', sinkhole: '#8a6640', ponor: '#1c4fb8', point: '#c9971c', none: '#5f7d92',
 };
 const FONT = '600 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 const HEIGHT = 30, BADGE = 22, PAD = 5, GAP = 7, LEADER = 20, ANCHOR = 4.5, MARGIN = 4;
@@ -42,6 +42,14 @@ function glyph(context: CanvasRenderingContext2D, icon: CardIcon, x: number, y: 
     context.lineWidth = 1.6; context.arc(x, y, 6, 0, Math.PI * 2); context.stroke();
     context.beginPath(); context.arc(x, y, 3.4, 0, Math.PI * 2); context.stroke();
     context.beginPath(); context.arc(x, y, 1.3, 0, Math.PI * 2); context.fill();
+  } else if (icon === 'ponor') {
+    // A stream that turns down into the ground: a wave running in, an arrow going down, the ground beside it.
+    context.lineWidth = 1.8;
+    context.moveTo(x - 7.5, y - 3.5);
+    context.quadraticCurveTo(x - 6, y - 5.6, x - 4.5, y - 3.5); context.quadraticCurveTo(x - 3, y - 1.4, x - 1.5, y - 3.5);
+    context.quadraticCurveTo(x + 1.2, y - 6, x + 1.5, y - 1.5); context.lineTo(x + 1.5, y + 5.2); context.stroke();
+    context.beginPath(); context.moveTo(x - 1.4, y + 2.6); context.lineTo(x + 1.5, y + 5.8); context.lineTo(x + 4.4, y + 2.6); context.stroke();
+    context.beginPath(); context.lineWidth = 1.4; context.moveTo(x + 4.2, y - 1.2); context.lineTo(x + 7.4, y - 1.2); context.stroke();
   } else if (icon === 'point') {
     context.arc(x, y, 3.6, 0, Math.PI * 2); context.fill();
   }

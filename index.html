@@ -225,6 +225,7 @@
   <label class="effect-flow">Width (m) <input id="effect-width" type="number" min="0.05" step="any" placeholder="1"/></label>
   <label class="effect-flow" title="Seconds the water takes from the first point to the last">Takes from start to end (s) <input id="effect-duration" type="number" min="0.5" step="any" placeholder="8"/></label>
   <label class="effect-flow" title="On the surface: the curve lies on the terrain; under it: the curve runs through its points in space">Runs <select id="effect-ground"><option value="surface">On the surface</option><option value="under">Under the surface</option></select></label>
+  <label class="effect-flow" title="Hidden where a hill stands between the water and the camera, also through a transparent surface">Hide behind terrain <input id="effect-hide" type="checkbox" checked/></label>
   <label class="effect-flow effect-through" title="Straight: the height goes straight from each point's height to the next one's, so the water never rises between points that fall">Height along the curve <select id="effect-heights"><option value="">Straight from point to point</option><option value="curve">Bézier curve in 3D (handles too)</option></select></label>
   <label class="effect-flow effect-through" title="Off: hidden by the terrain like anything under it">Show through the transparent surface like the cave <input id="effect-through" type="checkbox" checked/></label>
   <label class="effect-flow">Colour <select id="effect-colour"><option value="blue">Clear blue</option><option value="turquoise">Turquoise</option><option value="muddy">Muddy (flood)</option></select></label>
@@ -238,7 +239,7 @@
 <dialog id="label-dialog" aria-labelledby="label-title"><h2 id="label-title">Animation label</h2><form>
   <label>Heading <input id="label-heading" type="text" autocomplete="off" maxlength="200" placeholder="optional, in bold"/></label>
   <label class="label-text">Text <textarea id="label-text" rows="3" maxlength="1000" placeholder="e.g. Krakova hola 1752 m (Enter: new line)"></textarea></label>
-  <label>Icon <select id="label-icon"><option value="peak">Peak</option><option value="entrance">Cave entrance</option><option value="spring">Spring</option><option value="sinkhole">Sinkhole</option><option value="point">Point</option><option value="none">Text only</option></select></label>
+  <label>Icon <select id="label-icon"><option value="peak">Peak</option><option value="entrance">Cave entrance</option><option value="spring">Spring</option><option value="sinkhole">Sinkhole</option><option value="ponor">Ponor (swallow hole)</option><option value="point">Point</option><option value="none">Text only</option></select></label>
   <label>Shown from view <select id="label-from"></select></label>
   <label>through view <select id="label-to" title="Shown until the camera reaches the view after this one"></select></label>
   <label title="Seconds after the camera arrives at the first view, e.g. during a hold">Appears after (s) <input id="label-delay" type="number" min="0" step="any" placeholder="0: on arrival"/></label>

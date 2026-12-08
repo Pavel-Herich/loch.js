@@ -116,6 +116,28 @@ describe('water effects in an animation', () => {
     expect(Math.max(...flowPath(lifted).map(point => point[2]))).toBeCloseTo(400, 9);
   });
 
+  it('hides flowing water where the terrain stands in front of it, and only when told to', () => {
+    const origin = new THREE.Vector3(0, 0, 400), straight: AnimationEffect = { ...flow, ground: 'surface', points: [[0, 0, 400], [0, 100, 400]], handles: undefined, delay: undefined };
+    const alphas = (effect: AnimationEffect, key = 'a') => {
+      const effects = new WaterEffects(), tested: number[] = [];
+      effects.show([{ effect, alpha: 1, key: '0' }], 3, origin, () => undefined, { key, hides: ([, north]) => { tested.push(north); return north > 50; } });
+      const streaks = effects.group.children[0].children[1] as THREE.LineSegments, positions = streaks.geometry.attributes.position.array, colours = streaks.geometry.attributes.color.array;
+      const hidden: number[] = [], shown: number[] = [];
+      for (let i = 0; i < positions.length / 6; i++) (positions[i * 6 + 1] > 60 ? hidden : positions[i * 6 + 1] < 40 && positions[i * 6 + 1] > 10 ? shown : []).push(colours[i * 8 + 3]);
+      return { hidden, shown, tested: tested.length };
+    };
+    const hiding = alphas(straight);
+    expect(hiding.tested).toBeGreaterThan(10); expect(hiding.tested).toBeLessThanOrEqual(161);
+    expect(Math.max(...hiding.hidden)).toBe(0);
+    expect(Math.min(...hiding.shown)).toBeGreaterThan(0);
+    const showing = alphas({ ...straight, hide: false });
+    expect(showing.tested).toBe(0);
+    expect(Math.min(...showing.hidden)).toBeGreaterThan(0);
+    const document = Presentation.create(); document.add(camera, false, {});
+    document.setEffects([{ ...straight, from: 0, to: 0, hide: false }]);
+    expect(Presentation.parse(document.xml()).effects()[0].hide).toBe(false);
+  });
+
   it('makes the water flow downhill', () => {
     expect(downhill([[0, 0, 10], [1, 0, 12], [2, 0, 8], [3, 0, 9]])).toEqual([[0, 0, 10], [1, 0, 10], [2, 0, 8], [3, 0, 8]]);
     const flat = sampleFlat([[0, 0, 10], [10, 0, 0], [20, 10, -5]], autoHandles([[0, 0, 10], [10, 0, 0], [20, 10, -5]]), 1);

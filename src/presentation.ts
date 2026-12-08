@@ -3,8 +3,8 @@ export type LxaView = LxaCamera & { name: string; duration: number; rotations: n
   /** Seconds the picture stands still on arrival at this view (a `hold` attribute, which Loch leaves alone). */
   hold?: number };
 /** A symbol for an animation label (none: the text alone). */
-export type LabelIcon = 'none' | 'peak' | 'entrance' | 'spring' | 'sinkhole' | 'point';
-export const LABEL_ICONS: LabelIcon[] = ['peak', 'entrance', 'spring', 'sinkhole', 'point', 'none'];
+export type LabelIcon = 'none' | 'peak' | 'entrance' | 'spring' | 'sinkhole' | 'ponor' | 'point';
+export const LABEL_ICONS: LabelIcon[] = ['peak', 'entrance', 'spring', 'sinkhole', 'ponor', 'point', 'none'];
 /**
  * A label pinned to a place of the model (S-JTSK, as the views' cameras), shown from the camera's
  * arrival at view `from` until it reaches the view after `to` (indices), fading in and out; or
@@ -31,6 +31,8 @@ export type AnimationEffect = {
   through?: boolean;
   /** Flow under the surface: its height straight from point to point (none), or a Bézier curve in 3D with its handles ('curve'). */
   heights?: 'curve';
+  /** Flow: hidden where the terrain stands between it and the camera, also through a transparent surface (none: yes). */
+  hide?: boolean;
 };
 export type AnimationLabel = {
   /** The text; Enter starts a new line. */
@@ -119,6 +121,7 @@ export class Presentation {
       if (kind === 'flow') effect.ground = node.getAttribute('ground') === 'surface' ? 'surface' : 'under';
       if (kind === 'flow' && node.getAttribute('through') === 'false') effect.through = false;
       if (kind === 'flow' && node.getAttribute('heights') === 'curve') effect.heights = 'curve';
+      if (kind === 'flow' && node.getAttribute('hide') === 'false') effect.hide = false;
       const name = node.getAttribute('name'); if (name) effect.name = name;
       const delay = number(node.getAttribute('delay'), 0), length = number(node.getAttribute('length'), 0);
       if (delay > 0) effect.delay = delay;
@@ -144,6 +147,7 @@ export class Presentation {
       if (effect.kind === 'flow') node.setAttribute('ground', effect.ground === 'surface' ? 'surface' : 'under');
       if (effect.kind === 'flow' && effect.through === false) node.setAttribute('through', 'false');
       if (effect.kind === 'flow' && effect.heights === 'curve') node.setAttribute('heights', 'curve');
+      if (effect.kind === 'flow' && effect.hide === false) node.setAttribute('hide', 'false');
       for (const [name, value] of Object.entries({ from: effect.from, to: effect.to, delay: effect.delay, length: effect.length,
         height: effect.height, width: effect.width, duration: effect.duration, colour: effect.colour })) if (value !== undefined && value !== 0) node.setAttribute(name, String(value));
       if (effect.from === 0) node.setAttribute('from', '0');

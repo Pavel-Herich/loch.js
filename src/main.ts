@@ -3280,6 +3280,11 @@ function terrainHides([x, y, z]: [number, number, number]) {
   }
   return false;
 }
+/** The terrain between the camera and flowing water hides the water (tested again when the view or the surface changes). */
+function waterOcclusion() {
+  const p = camera.position, d = camera.getWorldDirection(new THREE.Vector3());
+  return { key: `${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)},${d.x.toFixed(4)},${d.y.toFixed(4)},${d.z.toFixed(4)},${surfaceGroup.visible},${worldOrigin.x}`, hides: terrainHides };
+}
 /** Animation labels behind a hill fade out (and in again) over 0.3 s of the animation or of the clock. */
 const labelSeen = new Map<string, number>();
 let labelSeenAt = 0;
@@ -3679,12 +3684,12 @@ async function openAnimation(file: File) {
   } catch (error) { menus.expand(); showLoadError(status, error, { phase: 'Reading animation', file }); }
 }
 /*
- * Settings an animation view keeps besides Loch's (with Scene changes): field objects, SHP layers
- * and the map layers with their opacity. Map layers coming on fade in over the second half of the
+ * Settings an animation view keeps besides Loch's (with Scene changes): field objects, SHP layers,
+ * the surface's nearest layer only and opaque underside, and the map layers with their opacity. Map layers coming on fade in over the second half of the
  * way to the view, those going off fade out over the first half, and one staying on changes its
  * opacity all the way.
  */
-for (const [key, id] of [['objects', '#objects-visible'], ['shp', '#layers-visible'], ['candidates', '#candidates-visible'], ['surface-nearest', '#surface-nearest']] as const) registerSceneControl({
+for (const [key, id] of [['objects', '#objects-visible'], ['shp', '#layers-visible'], ['candidates', '#candidates-visible'], ['surface-nearest', '#surface-nearest'], ['surface-opaque-underside', '#surface-opaque-underside']] as const) registerSceneControl({
   key, capture: () => String(document.querySelector<HTMLInputElement>(id)!.checked),
   apply(value) {
     const box = document.querySelector<HTMLInputElement>(id)!, on = value === 'true';
@@ -3812,7 +3817,7 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
     if (timeline.sceneChanges && sceneIndex >= 0 && nextIndex !== sceneIndex) blendSceneSettings(timeline.views[sceneIndex].scene, timeline.views[nextIndex].scene, blend);
     camera = view; controls.target.copy(target);
     lighting.updateCamera(); surfaceScene.updateCamera(camera.position);
-    water.show(presentation.effectsAt(filmSeconds), filmSeconds ?? presentation.waterClock(performance.now() / 1000), worldOrigin, terrainHeight);
+    water.show(presentation.effectsAt(filmSeconds), filmSeconds ?? presentation.waterClock(performance.now() / 1000), worldOrigin, terrainHeight, waterOcclusion());
     if (imageDialog.animation() && (changed || filmFrames++ % refreshEvery === 0) && [...mapLayers.values()].some(state => state.on)) {
       for (const id of onDemandLayers()) refreshOnDemand(id);
       await mapsSettled(signal);
@@ -3878,7 +3883,7 @@ function frame(time = performance.now()) {
   // While an image or animation is rendered, its frames own the camera.
   if (exportRendering) return;
   // Rain and flowing water move by the animation's clock while it plays, else by the wall clock.
-  if (water.show(presentation.effectsAt(), presentation.player.playing ? presentation.player.time : presentation.waterClock(time / 1000), worldOrigin, terrainHeight)) redrawView();
+  if (water.show(presentation.effectsAt(), presentation.player.playing ? presentation.player.time : presentation.waterClock(time / 1000), worldOrigin, terrainHeight, waterOcclusion())) redrawView();
   const suspended = Boolean(largeWorker || (preparationPending && walls.visible) || document.hidden
     || imageDialog.dialog.open || presentation.editDialog.open);
   if (presentation.player.playing) {

@@ -13,7 +13,7 @@ export type StationMarker = 'entrance' | 'fixed' | 'continuation';
  * A named point drawn with the station labels: an animation camera's name, or with an icon an
  * animation label (larger, above everything else, `alpha` while it fades).
  */
-export type PositionLabel = { name: string; position: [number, number, number]; icon?: 'none' | 'peak' | 'entrance' | 'spring' | 'sinkhole' | 'point'; alpha?: number;
+export type PositionLabel = { name: string; position: [number, number, number]; icon?: 'none' | 'peak' | 'entrance' | 'spring' | 'sinkhole' | 'ponor' | 'point'; alpha?: number;
   /** An animation label's identity (for fading behind terrain) and whether terrain hides it. */
   key?: string; hide?: boolean;
   /** An animation label's heading and the card's shift (px right, up). */
