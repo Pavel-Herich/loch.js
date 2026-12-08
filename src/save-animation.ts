@@ -20,6 +20,12 @@ export function animationBitrate(size: ImageSize, fps: number, quality: Animatio
   return Math.min(20_000_000 * factor, Math.max(2_000_000 * factor, size.width * size.height * fps * .1 * factor));
 }
 
+/** The quantizer for a film with water: H.264 counts 0–51, VP9 and AV1 0–63 (lower is better). */
+export function waterQuantizer(codec: string, quality: AnimationQuality) {
+  const level = quality === 'high' ? 0 : quality === 'medium' ? 1 : 2;
+  return codec === 'avc' ? [20, 24, 28][level] : [28, 34, 40][level];
+}
+
 export async function encodeAnimation(size: ImageSize, render: (frame: number) => Promise<HTMLCanvasElement>,
   signal: AbortSignal, progress: (completed: number, total: number) => void, settings: AnimationSettings = { fps: ANIMATION_FPS, quality: 'high' }, frames?: number): Promise<Blob> {
   signal.throwIfAborted();
@@ -28,10 +34,14 @@ export async function encodeAnimation(size: ImageSize, render: (frame: number) =
   if (!Number.isSafeInteger(frameCount) || frameCount <= 0) throw new Error('Invalid animation frame count');
   if (typeof VideoEncoder === 'undefined') throw new Error('MP4 encoding is unavailable in this browser. Open loch.js in a current Chrome or Edge browser.');
   const { Output, Mp4OutputFormat, BufferTarget, CanvasSource, Quality, getFirstEncodableVideoCodec } = await import('mediabunny');
-  const quality = new Quality({ bitrate: animationBitrate(size, fps, settings.quality, settings.water) });
-  const codec = await getFirstEncodableVideoCodec(['avc', 'vp9', 'av1'], { ...size, quality, frameRate: fps });
+  const bitrate = animationBitrate(size, fps, settings.quality, settings.water);
+  const probe = new Quality({ bitrate });
+  const codec = await getFirstEncodableVideoCodec(['avc', 'vp9', 'av1'], { ...size, quality: probe, frameRate: fps });
   signal.throwIfAborted();
   if (!codec) throw new Error(`MP4 encoding at ${size.width} × ${size.height} is unavailable. Try a smaller resolution or a current Chrome/Edge browser.`);
+  // Rain and flowing water: constant quality (a quantizer, like a CRF), so frames full of drops get
+  // the bits they need instead of breaking into blocks; a constant bitrate where the encoder cannot.
+  const quality = settings.water ? new Quality({ quantizer: waterQuantizer(codec, settings.quality), bitrate, bitrateMode: 'constant' }) : probe;
   const canvas = document.createElement('canvas'); canvas.width = size.width; canvas.height = size.height;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Could not create animation canvas');

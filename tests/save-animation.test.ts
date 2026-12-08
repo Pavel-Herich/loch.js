@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
-import { ANIMATION_FPS, ANIMATION_FRAMES, animationBitrate, animationCamera, encodeAnimation } from '../src/save-animation';
+import { ANIMATION_FPS, ANIMATION_FRAMES, animationBitrate, waterQuantizer, animationCamera, encodeAnimation } from '../src/save-animation';
 const encoder = vi.hoisted(() => ({ codec: vi.fn(), add: vi.fn(), cancel: vi.fn(), finalize: vi.fn(), close: vi.fn(), quality: vi.fn(), track: vi.fn() }));
 vi.mock('mediabunny', () => ({
   Quality: class { constructor(options: unknown) { encoder.quality(options); } }, Mp4OutputFormat: class {}, BufferTarget: class { buffer: ArrayBuffer | null = null; },
@@ -66,6 +66,7 @@ describe('360-degree MP4 animation', () => {
     expect(low).toBeLessThan(medium); expect(medium).toBeLessThan(high);
     expect(animationBitrate(size, 60, 'high')).toBeGreaterThan(high);
     expect(animationBitrate(size, 30, 'high', true)).toBeCloseTo(high * 2.5, 0);
+    expect(waterQuantizer('avc', 'high')).toBe(20); expect(waterQuantizer('avc', 'low')).toBe(28); expect(waterQuantizer('vp9', 'medium')).toBe(34);
   });
   it('encodes the presentation frame count instead of a fixed 15-second turn', async () => {
     const render = vi.fn(async (_index: number) => ({ width: 2, height: 2 } as HTMLCanvasElement)), progress = vi.fn();
