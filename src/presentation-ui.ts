@@ -1,5 +1,5 @@
 import { LABEL_ICONS, Presentation, WATER_COLOURS, type AnimationEffect, type AnimationLabel, type LabelIcon, type LxaCamera, type WaterColour } from './presentation';
-import { lineLength, planArea, type ShownEffect } from './water-effects';
+import { flowPath, lineLength, planArea, type ShownEffect } from './water-effects';
 import type { PositionLabel } from './station-labels';
 import { PresentationTimeline, type PresentationPose } from './presentation-timeline';
 import { PresentationPlayer } from './presentation-player';
@@ -15,8 +15,13 @@ type Host = { capture(): LxaCamera; walker(): boolean; apply(pose: PresentationP
   pick?(): Promise<[number, number, number] | undefined>;
   /** The open model's name, offered as the animation's file name until it has one of its own. */
   modelName?(): string;
-  /** Points clicked in the model (S-JTSK) for an area (rain) or a line (flow); undefined when cancelled. */
-  pickPath?(kind: 'rain' | 'flow'): Promise<[number, number, number][] | undefined> };
+  /**
+   * Points clicked in the model (S-JTSK) for an area (rain) or a Bézier curve (flow), starting
+   * from an effect's own when it is edited; undefined when cancelled.
+   */
+  pickPath?(kind: 'rain' | 'flow', start?: AnimationEffect): Promise<{ points: [number, number, number][]; handles?: AnimationEffect['handles']; ground?: 'surface' | 'under' } | undefined>;
+  /** The view must be drawn again (water paused or let run). */
+  redraw?(): void };
 export function initializePresentation(host: Host) {
   let document = Presentation.create(), timeline = new PresentationTimeline([], true), filename = '', dirty = false, appliedScene = -1;
   const panel = globalThis.document.querySelector<HTMLDialogElement>('#presentation-panel')!;
@@ -189,10 +194,20 @@ export function initializePresentation(host: Host) {
   const effectDialog = globalThis.document.querySelector<HTMLDialogElement>('#effect-dialog');
   const effectField = (name: string) => effectDialog!.querySelector<HTMLInputElement & HTMLSelectElement>(`#effect-${name}`)!;
   let effectEditing = -1, effectDraft: AnimationEffect | undefined, effectDrawing = false, effectPoints: [number, number, number][] = [], effectKind: 'rain' | 'flow' = 'rain';
-  const RAIN_NAMES = ['', 'Light', 'Moderate', 'Heavy', 'Downpour'], FLOW_NAMES = ['', 'Trickle', 'Stream', 'Strong', 'Flood'];
+  let effectHandles: AnimationEffect['handles'];
+  // The water can be stopped while the animation is made: it stands still at the moment it was stopped.
+  let waterStopped: number | undefined;
+  const waterPause = globalThis.document.querySelector<HTMLButtonElement>('#effect-pause');
+  waterPause?.addEventListener('click', () => {
+    waterStopped = waterStopped === undefined ? performance.now() / 1000 : undefined;
+    waterPause.textContent = waterStopped === undefined ? 'Stop water' : 'Run water';
+    waterPause.setAttribute('aria-pressed', String(waterStopped !== undefined));
+    host.redraw?.();
+  });
+  const RAIN_NAMES = ['Drizzle', 'Light', 'Moderate', 'Heavy', 'Downpour'], FLOW_NAMES = ['', 'Trickle', 'Stream', 'Strong', 'Flood'];
   const size = (effect: Pick<AnimationEffect, 'kind' | 'points'>) => {
     if (effect.kind === 'rain') { const area = planArea(effect.points); return area >= 10_000 ? `${(area / 10_000).toFixed(area >= 1e6 ? 0 : 2)} ha` : `${Math.round(area)} m²`; }
-    const length = lineLength(effect.points); return length >= 1000 ? `${(length / 1000).toFixed(2)} km` : `${Math.round(length)} m`;
+    const length = lineLength(flowPath(effect as AnimationEffect)); return length >= 1000 ? `${(length / 1000).toFixed(2)} km` : `${Math.round(length)} m`;
   };
   function rebuildEffects(selected = effectList?.selectedIndex ?? -1) {
     if (!effectList) return;
@@ -212,15 +227,17 @@ export function initializePresentation(host: Host) {
     const rain = effect.kind === 'rain';
     effectDialog.classList.toggle('rain', rain); effectDialog.classList.toggle('flow', !rain);
     effectDialog.querySelector('#effect-title')!.textContent = rain ? 'Rain' : 'Flowing water';
-    effectField('draw').textContent = rain ? 'Draw the area again…' : 'Draw the line again…';
+    effectField('draw').textContent = rain ? 'Edit the area in the model…' : 'Edit the curve in the model…';
     effectDialog.querySelector('#effect-intensity-label')!.textContent = rain ? 'Intensity' : 'Amount of water';
-    effectField('intensity').replaceChildren(...[1, 2, 3, 4].map(level => new Option((rain ? RAIN_NAMES : FLOW_NAMES)[level], String(level))));
+    effectField('intensity').replaceChildren(...(rain ? [0, 1, 2, 3, 4] : [1, 2, 3, 4]).map(level => new Option((rain ? RAIN_NAMES : FLOW_NAMES)[level], String(level))));
+    effectField('ground').value = effect.ground ?? 'under';
     for (const name of ['from', 'to']) effectField(name).replaceChildren(...timeline.views.map((view, i) => new Option(view.name, String(i))));
     effectField('name').value = effect.name ?? ''; effectField('intensity').value = String(effect.intensity);
     effectField('height').value = effect.height ? String(effect.height) : ''; effectField('width').value = effect.width ? String(effect.width) : '';
     effectField('duration').value = effect.duration ? String(effect.duration) : ''; effectField('colour').value = effect.colour ?? 'blue';
     effectField('from').value = String(effect.from); effectField('to').value = String(effect.to);
     effectField('delay').value = effect.delay ? String(effect.delay) : ''; effectField('length').value = effect.length ? String(effect.length) : '';
+    effectHandles = effect.handles;
     effectSummary();
     effectDraft = effect;
     effectDialog.showModal();
@@ -229,12 +246,13 @@ export function initializePresentation(host: Host) {
     const shape = { kind: effectKind, points: effectPoints };
     effectDialog!.querySelector('#effect-summary')!.textContent = effectKind === 'rain'
       ? `An area of ${size(shape)} with ${effectPoints.length} corners; the drops fall on the terrain (or the area's height).`
-      : `A line of ${size(shape)} through ${effectPoints.length} points; the water flows from the first point to the last.`;
+      : `A curve of ${size({ ...shape, handles: effectHandles } as AnimationEffect)} through ${effectPoints.length} points; the water flows from the first point to the last.`;
   }
   /** The effect as the dialog describes it now. */
   function effectFromForm(): AnimationEffect {
     const from = Number(effectField('from').value), to = Number(effectField('to').value);
-    const effect: AnimationEffect = { kind: effectKind, points: effectPoints, from: Math.min(from, to), to: Math.max(from, to), intensity: Math.max(1, Math.min(4, Number(effectField('intensity').value) || 2)) };
+    const level = Number(effectField('intensity').value);
+    const effect: AnimationEffect = { kind: effectKind, points: effectPoints, from: Math.min(from, to), to: Math.max(from, to), intensity: Math.max(effectKind === 'rain' ? 0 : 1, Math.min(4, Number.isFinite(level) ? level : 2)) };
     const name = effectField('name').value.trim(); if (name) effect.name = name;
     const positive = (field: string) => { const value = effectField(field).valueAsNumber; return value > 0 ? value : undefined; };
     if (positive('delay')) effect.delay = positive('delay');
@@ -243,6 +261,8 @@ export function initializePresentation(host: Host) {
     else {
       if (positive('width')) effect.width = positive('width');
       if (positive('duration')) effect.duration = positive('duration');
+      if (effectHandles?.length === effectPoints.length) effect.handles = effectHandles;
+      effect.ground = effectField('ground').value === 'surface' ? 'surface' : 'under';
       const colour = effectField('colour').value as WaterColour;
       if (colour !== 'blue' && WATER_COLOURS.includes(colour)) effect.colour = colour;
     }
@@ -267,8 +287,11 @@ export function initializePresentation(host: Host) {
     player.stop();
     if (effectDialog?.open) { effectDrawing = true; effectDialog.close(); effectDrawing = false; }
     effectDraft = kept;
-    const points = await host.pickPath(kind);
-    if (points) openEffect(kept ? { ...kept, points } : { kind, points, from: Math.max(0, list.selectedIndex), to: Math.max(0, list.selectedIndex), intensity: 2 }, index);
+    const drawn = await host.pickPath(kind, kept);
+    if (drawn) {
+      const shape = { points: drawn.points, ...(drawn.handles ? { handles: drawn.handles } : {}), ...(drawn.ground ? { ground: drawn.ground } : {}) };
+      openEffect(kept ? { ...kept, ...shape } : { kind, ...shape, from: Math.max(0, list.selectedIndex), to: Math.max(0, list.selectedIndex), intensity: kind === 'rain' ? 1 : 2 }, index);
+    }
     else if (kept) openEffect(kept, index);
     else effectDraft = undefined;
   }
@@ -433,6 +456,8 @@ export function initializePresentation(host: Host) {
     /** Rebuild the timeline (after a speed change), keeping the selected view. */
     rebuild() { player.stop(); rebuild(); },
     labelsAt, effectsAt,
+    /** The water's clock while not playing: the wall clock, or the moment the water was stopped. */
+    waterClock: (now: number) => waterStopped ?? now,
     /** The film's caption (empty: the model's name). */
     caption: () => document.caption.trim(),
     /** The view-edit dialog (in the page or in the editor's own window). */

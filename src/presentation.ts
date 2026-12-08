@@ -18,12 +18,15 @@ export type AnimationEffect = {
   /** S-JTSK: rain, the outline of the area; flow, the line the water follows. */
   points: [number, number, number][];
   from: number; to: number; delay?: number; length?: number;
-  /** 1–4: rain from light to a downpour; flow from a trickle to a flood. */
+  /** Rain 0–4 from drizzle to a downpour; flow 1–4 from a trickle to a flood. */
   intensity: number;
   /** Rain: how high above the ground the drops start (m; none: from the size of the area). */
   height?: number;
   /** Flow: the width of the water (m; none: 1 m) and the seconds it takes from start to end (none: 8). */
   width?: number; duration?: number; colour?: WaterColour;
+  /** Flow: the Bézier handles of each point (offsets before and after it; none: smooth), and whether it runs on the surface (laid on the terrain) or under it. */
+  handles?: [[number, number, number], [number, number, number]][];
+  ground?: 'surface' | 'under';
 };
 export type AnimationLabel = {
   /** The text; Enter starts a new line. */
@@ -106,7 +109,10 @@ export class Presentation {
         .filter(point => point.length === 3 && point.every(Number.isFinite)) as [number, number, number][];
       if (points.length < (kind === 'rain' ? 3 : 2)) return [];
       const effect: AnimationEffect = { kind, points, from: Math.max(0, Math.round(number(node.getAttribute('from'), 0))), to: Math.max(0, Math.round(number(node.getAttribute('to'), 0))),
-        intensity: Math.max(1, Math.min(4, Math.round(number(node.getAttribute('intensity'), 2)))) };
+        intensity: Math.max(kind === 'rain' ? 0 : 1, Math.min(4, Math.round(number(node.getAttribute('intensity'), 2)))) };
+      const handles = (node.getAttribute('handles') ?? '').split(';').map(pair => pair.trim().split(/[\s,]+/).map(Number)).filter(pair => pair.length === 6 && pair.every(Number.isFinite));
+      if (kind === 'flow' && handles.length === points.length) effect.handles = handles.map(pair => [[pair[0], pair[1], pair[2]], [pair[3], pair[4], pair[5]]]);
+      if (kind === 'flow') effect.ground = node.getAttribute('ground') === 'surface' ? 'surface' : 'under';
       const name = node.getAttribute('name'); if (name) effect.name = name;
       const delay = number(node.getAttribute('delay'), 0), length = number(node.getAttribute('length'), 0);
       if (delay > 0) effect.delay = delay;
@@ -127,7 +133,10 @@ export class Presentation {
       node.setAttribute('kind', effect.kind);
       if (effect.name?.trim()) node.setAttribute('name', effect.name.trim());
       node.setAttribute('points', effect.points.map(point => point.map(value => value.toFixed(3)).join(' ')).join(';'));
-      for (const [name, value] of Object.entries({ from: effect.from, to: effect.to, intensity: effect.intensity, delay: effect.delay, length: effect.length,
+      node.setAttribute('intensity', String(effect.intensity));
+      if (effect.kind === 'flow' && effect.handles?.length === effect.points.length) node.setAttribute('handles', effect.handles.map(pair => [...pair[0], ...pair[1]].map(value => value.toFixed(3)).join(' ')).join(';'));
+      if (effect.kind === 'flow') node.setAttribute('ground', effect.ground === 'surface' ? 'surface' : 'under');
+      for (const [name, value] of Object.entries({ from: effect.from, to: effect.to, delay: effect.delay, length: effect.length,
         height: effect.height, width: effect.width, duration: effect.duration, colour: effect.colour })) if (value !== undefined && value !== 0) node.setAttribute(name, String(value));
       if (effect.from === 0) node.setAttribute('from', '0');
       if (effect.to === 0) node.setAttribute('to', '0');

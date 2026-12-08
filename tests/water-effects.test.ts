@@ -2,21 +2,26 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import * as THREE from 'three';
 import { Presentation, type AnimationEffect } from '../src/presentation';
-import { WaterEffects, lineLength, planArea, rainHeight } from '../src/water-effects';
+import { WaterEffects, flowPath, lineLength, planArea, rainHeight } from '../src/water-effects';
+import { autoHandles, curveHandles, drape, mirrorHandle, sampleCurve } from '../src/water-curve';
 
 beforeEach(() => { vi.stubGlobal('DOMParser', DOMParser); vi.stubGlobal('XMLSerializer', XMLSerializer); });
 
 const camera = { facing: 0, tilt: 30, center: [0, 0, 0] as [number, number, number], distance: 100, focus: 100, perspective: true };
 const rain: AnimationEffect = { kind: 'rain', points: [[0, 0, 500], [100, 0, 500], [100, 100, 520], [0, 100, 510]], from: 1, to: 2, intensity: 3, name: 'Burka' };
-const flow: AnimationEffect = { kind: 'flow', points: [[0, 0, 400], [30, 40, 395], [30, 100, 390]], from: 0, to: 2, intensity: 2, width: 1.5, duration: 6, colour: 'muddy', delay: 2 };
+const flow: AnimationEffect = { kind: 'flow', points: [[0, 0, 400], [30, 40, 395], [30, 100, 390]], from: 0, to: 2, intensity: 2, width: 1.5, duration: 6, colour: 'muddy', delay: 2, ground: 'under',
+  handles: [[[0, 0, 0], [10, 13, -1]], [[-5, -15, 1], [5, 15, -1]], [[0, -20, 1], [0, 0, 0]]] };
+const drizzle: AnimationEffect = { ...rain, intensity: 0, name: undefined };
 
 describe('water effects in an animation', () => {
   it('keeps rain and flow in the .lxa and with their views', () => {
     const document = Presentation.create();
     for (let i = 0; i < 3; i++) document.add(camera, false, {});
-    document.setEffects([rain, flow]);
+    const { name: _name, ...quiet } = drizzle;
+    document.setEffects([rain, flow, quiet]);
     const reopened = Presentation.parse(document.xml());
-    expect(reopened.effects()).toEqual([rain, flow]);
+    expect(reopened.effects()).toEqual([rain, flow, quiet]);
+    reopened.setEffects([rain, flow]);
     // A view added before them moves them on; removing it brings them back.
     reopened.add(camera, false, {}, -1);
     expect(reopened.effects().map(effect => [effect.from, effect.to])).toEqual([[2, 3], [1, 3]]);
@@ -56,5 +61,54 @@ describe('water effects in an animation', () => {
     expect(a.show([], 13, origin, heightAt)).toBe(true);
     expect(a.group.children).toHaveLength(0);
     expect(a.show([], 13, origin, heightAt)).toBe(false);
+    // The same moment again (water stopped): nothing to draw again.
+    b.show([{ effect: rain, alpha: 1, key: '0' }], 12.3, origin, heightAt);
+    expect(b.show([{ effect: rain, alpha: 1, key: '0' }], 12.3, origin, heightAt)).toBe(false);
+  });
+
+  it('makes a smooth Bézier curve through the points, with handles that stay opposite', () => {
+    const points: [number, number, number][] = [[0, 0, 0], [10, 0, 0], [20, 10, 0]];
+    const smooth = autoHandles(points);
+    smooth[1].flat().forEach((value, i) => expect(value).toBeCloseTo([-20 / 6, -10 / 6, 0, 20 / 6, 10 / 6, 0][i], 9));
+    smooth[0][1].forEach((value, i) => expect(value).toBeCloseTo([10 / 3, 0, 0][i], 9));
+    const samples = sampleCurve(points, smooth, 1);
+    expect(samples[0]).toEqual(points[0]);
+    expect(samples[samples.length - 1]).toEqual(points[2]);
+    expect(samples.some(point => Math.hypot(point[0] - 10, point[1]) < 1e-9)).toBe(true);
+    // A smooth curve about as long as the broken line through the points.
+    expect(lineLength(samples)).toBeGreaterThan(10);
+    expect(lineLength(samples)).toBeLessThan((10 + Math.hypot(10, 10)) * 1.05);
+    // Moving a wing turns the other one opposite, keeping its length.
+    const [before, after] = mirrorHandle(smooth[1], 1, [0, 4, 0]);
+    expect(after).toEqual([0, 4, 0]);
+    expect(before[0]).toBeCloseTo(0, 9); expect(before[1]).toBeCloseTo(-Math.hypot(20 / 6, 10 / 6), 9);
+    // Handles set by hand are kept, the others follow the points.
+    const kept = curveHandles(points, [[[0, 0, 0], [1, 1, 1]], [[-1, 0, 0], [1, 0, 0]], [[0, 0, 0], [0, 0, 0]]], [true, false, false]);
+    expect(kept[0]).toEqual([[0, 0, 0], [1, 1, 1]]); expect(kept[1]).toEqual(autoHandles(points)[1]);
+    expect(drape([[1, 2, 50]], () => 10)).toEqual([[1, 2, 10.15]]);
+    expect(drape([[1, 2, 50]], () => undefined)).toEqual([[1, 2, 50]]);
+  });
+
+  it('lays a flow on the surface on the terrain, and keeps one under it in space', () => {
+    const terrain = (east: number) => 300 + east;
+    const under = flowPath(flow, terrain), surface = flowPath({ ...flow, ground: 'surface' }, terrain);
+    expect(under[0]).toEqual([0, 0, 400]);
+    expect(surface.every(([x, , z]) => Math.abs(z - (300 + x + .15)) < 1e-9)).toBe(true);
+    expect(under.length).toBe(surface.length);
+  });
+
+  it('lets drizzle fall slower and finer than rain, at a speed that does not grow with the height', () => {
+    const origin = new THREE.Vector3(0, 0, 400), heightAt = () => 480;
+    const fall = (effect: AnimationEffect) => {
+      const effects = new WaterEffects();
+      const heads = (seconds: number) => { effects.show([{ effect, alpha: 1, key: '0' }], seconds, origin, heightAt); return Array.from((effects.group.children[0] as THREE.LineSegments).geometry.attributes.position.array as Float32Array).filter((_, i) => i % 6 === 2); };
+      const a = heads(10), b = heads(10.05);
+      // The median drop's fall in 0.05 s (some start again at the top meanwhile).
+      const drops = a.map((z, i) => z - b[i]).filter(drop => drop > 0).sort((x, y) => x - y);
+      return drops[Math.floor(drops.length / 2)] / .05;
+    };
+    const low = fall({ ...rain, height: 20 }), high = fall({ ...rain, height: 200 });
+    expect(low).toBeCloseTo(9, 0); expect(high).toBeCloseTo(9, 0);
+    expect(fall({ ...drizzle, height: 20 })).toBeCloseTo(3, 0);
   });
 });

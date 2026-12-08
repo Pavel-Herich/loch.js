@@ -63,6 +63,7 @@ import { initializePresentation } from './presentation-ui';
 import { capturePresentationCamera, presentationCamera, type PresentationPose } from './presentation-timeline';
 import { applySceneSettings, blendSceneSettings, registerSceneControl, snapshotPresentationControls } from './presentation-scene';
 import { WaterEffects } from './water-effects';
+import { curveHandles, drape, mirrorHandle, sampleCurve, type Handles, type Vec3 } from './water-curve';
 import { PresentationGuides } from './presentation-guides';
 import { readPresentationXml } from './presentation-file';
 import { AnimationWakeLock } from './screen-wake-lock';
@@ -3367,7 +3368,8 @@ canvas.addEventListener('click', event => {
     if (local) point = [local.x + worldOrigin.x, local.y + worldOrigin.y, local.z + worldOrigin.z];
   }
   if (pathPick) {
-    if (point) { pathPick.points.push(point); updatePathPreview(); }
+    if (performance.now() - pathDragEnded < 350) return;
+    if (point) addPathPoint(point);
     else pivotHint.textContent = `Nothing there. ${pathHint(pathPick.kind)}`;
     return;
   }
@@ -3378,24 +3380,57 @@ document.addEventListener('keydown', event => { if (labelPick && event.key === '
 
 /**
  * Drawing the area of rain or the line of flowing water: clicks add points (a wall, the surface,
- * a centreline shot or a symbol), shown as they come; Done or Enter finishes, Esc cancels.
+ * a centreline shot or a symbol), shown as they come; points can be dragged, and the line of
+ * flowing water is a Bézier curve whose handles ("wings") can be dragged too, as in PreTherion.
+ * Done or Enter finishes, Esc cancels.
  */
-let pathPick: { kind: 'rain' | 'flow'; points: [number, number, number][]; resolve(points?: [number, number, number][]): void } | undefined;
+let pathPick: {
+  kind: 'rain' | 'flow'; points: Vec3[]; handles: Handles; manual: boolean[]; ground: 'surface' | 'under' | undefined;
+  resolve(result?: { points: Vec3[]; handles?: Handles; ground?: 'surface' | 'under' }): void;
+} | undefined;
 const pathBar = document.querySelector<HTMLElement>('#path-bar')!;
 const pathPreview = new THREE.Group(); pathPreview.renderOrder = 20; scene.add(pathPreview);
 const pathHint = (kind: 'rain' | 'flow') => kind === 'rain'
-  ? 'Click the corners of the rain area (on the surface or in the model) · Done or Enter finishes · Esc cancels'
-  : 'Click along the water from its source downstream · Done or Enter finishes · Esc cancels';
+  ? 'Click the corners of the rain area; drag a corner to move it · Done or Enter finishes · Esc cancels'
+  : 'Click along the water from its source downstream; drag the points and their handles to shape the curve · Done or Enter finishes · Esc cancels';
 const pathMinimum = (kind: 'rain' | 'flow') => kind === 'rain' ? 3 : 2;
+/** Round dots for the points (the wings stay square). */
+const roundDot = (() => {
+  const dot = document.createElement('canvas'); dot.width = dot.height = 32;
+  const context = dot.getContext('2d')!;
+  context.beginPath(); context.arc(16, 16, 13, 0, Math.PI * 2); context.fillStyle = '#fff'; context.fill();
+  context.lineWidth = 3; context.strokeStyle = '#13212c'; context.stroke();
+  return new THREE.CanvasTexture(dot);
+})();
+/** The handles of the curve being drawn: those set by hand kept, the others smooth. */
+function settlePathHandles() { if (pathPick) pathPick.handles = curveHandles(pathPick.points, pathPick.handles, pathPick.manual); }
+const localOf = ([x, y, z]: Vec3) => new THREE.Vector3(x - worldOrigin.x, y - worldOrigin.y, z - worldOrigin.z);
 function updatePathPreview() {
   for (const child of [...pathPreview.children]) { pathPreview.remove(child); const object = child as THREE.Line; object.geometry.dispose(); (object.material as THREE.Material).dispose(); }
   if (pathPick?.points.length) {
-    const points = pathPick.points.map(([x, y, z]) => new THREE.Vector3(x - worldOrigin.x, y - worldOrigin.y, z - worldOrigin.z));
-    const colour = pathPick.kind === 'rain' ? '#8ed9ff' : '#3aa0ff';
-    const geometry = new THREE.BufferGeometry().setFromPoints(points);
-    const line = pathPick.kind === 'rain' && points.length > 2 ? new THREE.LineLoop(geometry, new THREE.LineBasicMaterial({ color: colour, depthTest: false, transparent: true }))
-      : new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: colour, depthTest: false, transparent: true }));
-    const dots = new THREE.Points(geometry.clone(), new THREE.PointsMaterial({ color: '#ffffff', size: 7, sizeAttenuation: false, depthTest: false, transparent: true }));
+    const flow = pathPick.kind === 'flow', colour = flow ? '#3aa0ff' : '#8ed9ff';
+    const material = (color: string) => new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true });
+    let line: THREE.Line;
+    if (flow) {
+      const samples = sampleCurve(pathPick.points, pathPick.handles, .5);
+      line = new THREE.Line(new THREE.BufferGeometry().setFromPoints((pathPick.ground === 'surface' ? drape(samples, terrainHeight) : samples).map(localOf)), material(colour));
+      // The handles: a thin line through each point to its two wings.
+      const wings: THREE.Vector3[] = [], tips: THREE.Vector3[] = [];
+      pathPick.points.forEach((point, i) => {
+        for (const offset of pathPick!.handles[i]) {
+          if (Math.hypot(...offset) < 1e-6) continue;
+          const tip = localOf([point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]]);
+          wings.push(localOf(point), tip); tips.push(tip);
+        }
+      });
+      const wingLines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(wings), new THREE.LineBasicMaterial({ color: '#8ed9ff', depthTest: false, transparent: true, opacity: .7 }));
+      const wingTips = new THREE.Points(new THREE.BufferGeometry().setFromPoints(tips), new THREE.PointsMaterial({ color: '#8ed9ff', size: 7, sizeAttenuation: false, depthTest: false, transparent: true }));
+      for (const object of [wingLines, wingTips]) { object.renderOrder = 20; object.frustumCulled = false; pathPreview.add(object); }
+    } else {
+      const geometry = new THREE.BufferGeometry().setFromPoints(pathPick.points.map(localOf));
+      line = pathPick.points.length > 2 ? new THREE.LineLoop(geometry, material(colour)) : new THREE.Line(geometry, material(colour));
+    }
+    const dots = new THREE.Points(new THREE.BufferGeometry().setFromPoints(pathPick.points.map(localOf)), new THREE.PointsMaterial({ map: roundDot, size: 12, sizeAttenuation: false, depthTest: false, transparent: true, alphaTest: .2 }));
     line.renderOrder = dots.renderOrder = 20; line.frustumCulled = dots.frustumCulled = false;
     pathPreview.add(line, dots);
   }
@@ -3404,23 +3439,35 @@ function updatePathPreview() {
     document.querySelector('#path-count')!.textContent = `${count} point${count === 1 ? '' : 's'}${count < needed ? ` · at least ${needed}` : ''}`;
     document.querySelector<HTMLButtonElement>('#path-done')!.disabled = count < needed;
     document.querySelector<HTMLButtonElement>('#path-undo')!.disabled = !count;
+    const smooth = document.querySelector<HTMLButtonElement>('#path-smooth')!;
+    smooth.hidden = pathPick.kind !== 'flow'; smooth.disabled = !pathPick.manual.some(Boolean);
     pivotHint.textContent = pathHint(pathPick.kind); pivotHint.hidden = false;
   }
   invalidateView();
 }
-function endPathPick(finish: boolean) {
-  const done = pathPick; pathPick = undefined;
-  pathBar.hidden = true; pivotHint.hidden = true; updatePathPreview();
-  done?.resolve(finish && done.points.length >= pathMinimum(done.kind) ? done.points : undefined);
+function addPathPoint(point: Vec3) {
+  if (!pathPick) return;
+  pathPick.points.push(point); pathPick.manual.push(false); pathPick.handles.push([[0, 0, 0], [0, 0, 0]]);
+  settlePathHandles(); updatePathPreview();
 }
-document.querySelector('#path-undo')!.addEventListener('click', () => { pathPick?.points.pop(); updatePathPreview(); });
+function endPathPick(finish: boolean) {
+  const done = pathPick; pathPick = undefined; pathDrag = undefined;
+  pathBar.hidden = true; pivotHint.hidden = true; updatePathPreview();
+  if (!done || !finish || done.points.length < pathMinimum(done.kind)) { done?.resolve(); return; }
+  if (done.kind === 'rain') { done.resolve({ points: done.points }); return; }
+  // A new flow runs on the surface when all its points lie on the terrain.
+  const ground = done.ground ?? (done.points.every(([x, y, z]) => { const height = terrainHeight(x, y); return height !== undefined && Math.abs(height - z) < 3; }) ? 'surface' : 'under');
+  done.resolve({ points: done.points, handles: curveHandles(done.points, done.handles, done.manual), ground });
+}
+document.querySelector('#path-undo')!.addEventListener('click', () => { if (!pathPick) return; pathPick.points.pop(); pathPick.manual.pop(); pathPick.handles.pop(); settlePathHandles(); updatePathPreview(); });
+document.querySelector('#path-smooth')!.addEventListener('click', () => { if (!pathPick) return; pathPick.manual = pathPick.manual.map(() => false); settlePathHandles(); updatePathPreview(); });
 document.querySelector('#path-done')!.addEventListener('click', () => endPathPick(true));
 document.querySelector('#path-cancel')!.addEventListener('click', () => endPathPick(false));
 document.addEventListener('keydown', event => {
   if (!pathPick || (event.target as Element | null)?.closest?.('input, textarea, select')) return;
   if (event.key === 'Escape') endPathPick(false);
   else if (event.key === 'Enter') { if (pathPick.points.length >= pathMinimum(pathPick.kind)) endPathPick(true); }
-  else if (event.key === 'Backspace') { pathPick.points.pop(); updatePathPreview(); }
+  else if (event.key === 'Backspace') document.querySelector<HTMLButtonElement>('#path-undo')!.click();
   else return;
   event.preventDefault(); event.stopImmediatePropagation();
 }, { capture: true });
@@ -3430,9 +3477,84 @@ canvas.addEventListener('dblclick', event => {
   event.preventDefault(); event.stopImmediatePropagation();
   if (!pathPick) return;
   const points = pathPick.points, last = points[points.length - 1], before = points[points.length - 2];
-  if (last && before && Math.hypot(last[0] - before[0], last[1] - before[1], last[2] - before[2]) < .01) points.pop();
+  if (last && before && Math.hypot(last[0] - before[0], last[1] - before[1], last[2] - before[2]) < .01) document.querySelector<HTMLButtonElement>('#path-undo')!.click();
   if (points.length >= pathMinimum(pathPick.kind)) endPathPick(true); else updatePathPreview();
 }, { capture: true });
+
+// Dragging a point or a handle: the nearest within reach of the pointer, moved on the model (on the
+// terrain for rain and flows on the surface) or in a level plane through it (upright when the view
+// looks along the ground).
+let pathDrag: { pointer: number; index: number; part: 'point' | 0 | 1; controls: boolean } | undefined, pathDragEnded = 0;
+function pathScreen(point: Vec3) {
+  const rect = canvas.getBoundingClientRect(), projected = localOf(point).project(camera);
+  return projected.z > 1 ? undefined : { x: rect.left + (projected.x + 1) / 2 * rect.width, y: rect.top + (1 - projected.y) / 2 * rect.height };
+}
+function pathTarget(clientX: number, clientY: number) {
+  if (!pathPick) return undefined;
+  const reach = matchMedia('(pointer: coarse)').matches ? 22 : 12;
+  let best: { index: number; part: 'point' | 0 | 1; distance: number } | undefined;
+  const consider = (point: Vec3, index: number, part: 'point' | 0 | 1) => {
+    const screen = pathScreen(point); if (!screen) return;
+    const distance = Math.hypot(screen.x - clientX, screen.y - clientY);
+    if (distance <= reach && (!best || distance < best.distance - (part === 'point' ? 2 : 0))) best = { index, part, distance };
+  };
+  pathPick.points.forEach((point, index) => {
+    consider(point, index, 'point');
+    if (pathPick!.kind === 'flow') pathPick!.handles[index].forEach((offset, side) => { if (Math.hypot(...offset) > 1e-6) consider([point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]], index, side as 0 | 1); });
+  });
+  return best;
+}
+function pathPlanePoint(clientX: number, clientY: number, through: Vec3): Vec3 | undefined {
+  const rect = canvas.getBoundingClientRect();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((clientX - rect.left) / rect.width * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1), camera);
+  const anchor = localOf(through), direction = ray.ray.direction;
+  const normal = Math.abs(direction.z) > .35 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(direction.x, direction.y, 0).normalize();
+  const hit = ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(normal, anchor), new THREE.Vector3());
+  return hit ? [hit.x + worldOrigin.x, hit.y + worldOrigin.y, hit.z + worldOrigin.z] : undefined;
+}
+function modelPointAt(clientX: number, clientY: number): Vec3 | undefined {
+  const rect = canvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2((clientX - rect.left) / rect.width * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+  const local = pickModelPoint(camera, [walls, surfaceGroup, lines], ndc, rect.height, controls.target);
+  return local ? [local.x + worldOrigin.x, local.y + worldOrigin.y, local.z + worldOrigin.z] : undefined;
+}
+canvas.addEventListener('pointerdown', event => {
+  if (!pathPick || event.button > 0) return;
+  const target = pathTarget(event.clientX, event.clientY);
+  if (!target) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  canvas.setPointerCapture(event.pointerId);
+  pathDrag = { pointer: event.pointerId, index: target.index, part: target.part, controls: controls.enabled };
+  controls.enabled = false;
+}, { capture: true });
+canvas.addEventListener('pointermove', event => {
+  if (!pathPick || !pathDrag || event.pointerId !== pathDrag.pointer) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  const { index, part } = pathDrag, point = pathPick.points[index];
+  if (part === 'point') {
+    // On the model where the pointer is (the terrain for a flow on the surface); a flow under the surface moves in a plane through its point.
+    const onGround = pathPick.kind === 'rain' || pathPick.ground !== 'under';
+    let moved = onGround ? modelPointAt(event.clientX, event.clientY) : undefined;
+    moved ??= pathPlanePoint(event.clientX, event.clientY, point);
+    if (!moved) return;
+    if (onGround) { const height = terrainHeight(moved[0], moved[1]); if (height !== undefined && pathPick.ground === 'surface') moved[2] = height; }
+    pathPick.points[index] = moved;
+  } else {
+    const tip = pathPlanePoint(event.clientX, event.clientY, point);
+    if (!tip) return;
+    pathPick.manual[index] = true;
+    pathPick.handles[index] = mirrorHandle(pathPick.handles[index], part, [tip[0] - point[0], tip[1] - point[1], tip[2] - point[2]]);
+  }
+  settlePathHandles(); updatePathPreview();
+}, { capture: true });
+const endPathDrag = (event: PointerEvent) => {
+  if (!pathDrag || event.pointerId !== pathDrag.pointer) return;
+  event.stopImmediatePropagation();
+  controls.enabled = pathDrag.controls; pathDrag = undefined; pathDragEnded = performance.now();
+};
+canvas.addEventListener('pointerup', endPathDrag, { capture: true });
+canvas.addEventListener('pointercancel', endPathDrag, { capture: true });
 // One speed for the autorotation (15 s a turn at 1×) and for animations played or exported.
 const SPEED_KEY = 'loch.js.speed';
 const speedControls = Array.from(document.querySelectorAll<HTMLSelectElement>('#animation-speed, #presentation-speed'));
@@ -3452,10 +3574,15 @@ const presentation = initializePresentation({
     labelPick?.(); labelPick = resolve;
     pivotHint.textContent = 'Click the place for the label: a wall, the surface, a centreline shot or a symbol · Esc cancels'; pivotHint.hidden = false;
   }),
-  pickPath: kind => new Promise(resolve => {
+  redraw: () => invalidateView(),
+  pickPath: (kind, start) => new Promise(resolve => {
     labelPick?.(); labelPick = undefined;
     if (pathPick) endPathPick(false);
-    pathPick = { kind, points: [], resolve }; pathBar.hidden = false; updatePathPreview();
+    const points = start ? start.points.map(point => [...point] as Vec3) : [];
+    const handles = kind === 'flow' && start?.handles?.length === points.length ? start.handles.map(pair => [[...pair[0]], [...pair[1]]] as [Vec3, Vec3]) : curveHandles(points);
+    // Handles from a file count as set by hand (they are kept as they are while points move).
+    pathPick = { kind, points, handles, manual: points.map(() => Boolean(start?.handles)), ground: kind === 'flow' && start ? start.ground ?? 'under' : undefined, resolve };
+    pathBar.hidden = false; updatePathPreview();
   }),
   capture: () => capturePresentationCamera(camera, controls.target, worldOrigin), walker: () => walker.enabled,
   canPlay: () => !activeBox.isEmpty() && !largeWorker && !loadingLargeWalls && !preparationPending && !exportRendering,
@@ -3630,7 +3757,7 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
     if (timeline.sceneChanges && sceneIndex >= 0 && nextIndex !== sceneIndex) blendSceneSettings(timeline.views[sceneIndex].scene, timeline.views[nextIndex].scene, blend);
     camera = view; controls.target.copy(target);
     lighting.updateCamera(); surfaceScene.updateCamera(camera.position);
-    water.show(presentation.effectsAt(filmSeconds), filmSeconds ?? performance.now() / 1000, worldOrigin, terrainHeight);
+    water.show(presentation.effectsAt(filmSeconds), filmSeconds ?? presentation.waterClock(performance.now() / 1000), worldOrigin, terrainHeight);
     if (imageDialog.animation() && (changed || filmFrames++ % refreshEvery === 0) && [...mapLayers.values()].some(state => state.on)) {
       for (const id of onDemandLayers()) refreshOnDemand(id);
       await mapsSettled(signal);
@@ -3696,7 +3823,7 @@ function frame(time = performance.now()) {
   // While an image or animation is rendered, its frames own the camera.
   if (exportRendering) return;
   // Rain and flowing water move by the animation's clock while it plays, else by the wall clock.
-  if (water.show(presentation.effectsAt(), presentation.player.playing ? presentation.player.time : time / 1000, worldOrigin, terrainHeight)) invalidateView();
+  if (water.show(presentation.effectsAt(), presentation.player.playing ? presentation.player.time : presentation.waterClock(time / 1000), worldOrigin, terrainHeight)) invalidateView();
   const suspended = Boolean(largeWorker || (preparationPending && walls.visible) || document.hidden
     || imageDialog.dialog.open || presentation.editDialog.open);
   if (presentation.player.playing) {

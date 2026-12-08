@@ -586,7 +586,7 @@ body.light-view .webtopo-more,body.light-view .webtopo-head span{color:#4d6575}
 #effect-dialog .label-place{display:flex;justify-content:flex-end;margin:4px 0 10px}
 #effect-dialog.rain .effect-flow,#effect-dialog.flow .effect-rain{display:none}
 .effect-summary{margin:0 0 6px;color:#b8ccd9;font-size:.9rem}
-.path-bar{position:absolute;bottom:calc(168px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);z-index:3;display:flex;gap:6px;align-items:center;padding:6px 8px;border:1px solid #8ed9ff;border-radius:10px;background:#162531f0;color:#eaf3ff;font-size:.85rem;box-shadow:0 4px 16px #0006}
+.path-bar{position:fixed;bottom:calc(168px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);z-index:35;max-width:calc(100% - 24px);flex-wrap:wrap;justify-content:center;display:flex;gap:6px;align-items:center;padding:6px 8px;border:1px solid #8ed9ff;border-radius:10px;background:#162531f0;color:#eaf3ff;font-size:.85rem;box-shadow:0 4px 16px #0006}
 .path-bar[hidden]{display:none}
 .path-bar span{padding:0 6px;white-space:nowrap}
 .path-bar button{padding:.4rem .7rem;border:1px solid #678599;border-radius:7px;background:#203645;color:inherit;font:inherit}
