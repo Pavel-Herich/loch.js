@@ -441,7 +441,7 @@ label.quality-option:has(>input:disabled){opacity:.45;cursor:default}
 .image-white-background .scale-ruler{border-color:#162531;background:linear-gradient(to right,#162531 25%,#fff 25% 50%,#162531 50% 75%,#fff 75%)}
 .speed-control select{margin-left:6px;padding:3px 4px;border:1px solid #678599;border-radius:4px;background:#09131c;color:inherit;font:inherit}
 #presentation-panel>label.presentation-caption{display:flex;align-items:center;gap:8px}#presentation-caption{flex:1;min-width:0;padding:5px 6px;border:1px solid #678599;border-radius:4px;background:#09131c;color:inherit;font:inherit}
-#presentation-labels{width:100%;min-height:80px;background:#09131c;color:inherit;border:1px solid #678599;font:inherit;padding:6px}
+#presentation-labels,#presentation-effects{width:100%;min-height:80px;background:#09131c;color:inherit;border:1px solid #678599;font:inherit;padding:6px}
 .presentation-subheading{margin:10px 0 6px;font-size:.95rem}
 #label-dialog{width:min(460px,calc(100% - 32px));padding:24px;border:1px solid #678599;border-radius:12px;background:#162531;color:#eaf3ff}
 #label-dialog::backdrop{background:#0009}#label-dialog h2{margin-top:0;font-size:1.2rem}
@@ -567,8 +567,8 @@ body.light-view .webtopo-more,body.light-view .webtopo-head span{color:#4d6575}
 .map-layer .layer-tools{display:flex;justify-content:flex-end;gap:6px;padding:0 .7rem .4rem}
 .map-layer .layer-tools button{width:auto;margin:0}
 /* Animation label dialog: scrolls on small screens; the view shows the label as it is edited. */
-#label-dialog{max-height:calc(100dvh - 24px);overflow-y:auto;overscroll-behavior:contain}
-#label-dialog::backdrop{background:#0004}
+#label-dialog,#effect-dialog{max-height:calc(100dvh - 24px);overflow-y:auto;overscroll-behavior:contain}
+#label-dialog::backdrop,#effect-dialog::backdrop{background:#0004}
 #label-dialog label.label-text{align-items:flex-start}
 #label-dialog textarea{width:220px;max-width:60%;min-height:4.2em;padding:6px;background:#09131c;color:inherit;border:1px solid #678599;border-radius:4px;font:inherit;resize:vertical}
 #label-dialog .label-place{display:flex;justify-content:flex-end;margin:4px 0 10px}
@@ -578,3 +578,18 @@ body.light-view .webtopo-more,body.light-view .webtopo-head span{color:#4d6575}
 #label-dialog .label-shift-values{grid-column:1/-1;display:flex;gap:10px;justify-content:flex-end;align-items:center;font-size:.9rem}
 #label-dialog .label-shift-values label{margin:0;gap:6px}
 #label-dialog .label-shift-values input{width:5.5em;max-width:none}
+/* Water effects: the dialog like the label dialog; the bar for drawing an area or a line. */
+#effect-dialog{width:min(460px,calc(100% - 32px));padding:24px;border:1px solid #678599;border-radius:12px;background:#162531;color:#eaf3ff}
+#effect-dialog h2{margin-top:0;font-size:1.2rem}
+#effect-dialog label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px 0}
+#effect-dialog input,#effect-dialog select{width:200px;max-width:55%;padding:6px;background:#09131c;color:inherit;border:1px solid #678599;border-radius:4px;font:inherit}
+#effect-dialog .label-place{display:flex;justify-content:flex-end;margin:4px 0 10px}
+#effect-dialog.rain .effect-flow,#effect-dialog.flow .effect-rain{display:none}
+.effect-summary{margin:0 0 6px;color:#b8ccd9;font-size:.9rem}
+.path-bar{position:absolute;bottom:calc(168px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);z-index:3;display:flex;gap:6px;align-items:center;padding:6px 8px;border:1px solid #8ed9ff;border-radius:10px;background:#162531f0;color:#eaf3ff;font-size:.85rem;box-shadow:0 4px 16px #0006}
+.path-bar[hidden]{display:none}
+.path-bar span{padding:0 6px;white-space:nowrap}
+.path-bar button{padding:.4rem .7rem;border:1px solid #678599;border-radius:7px;background:#203645;color:inherit;font:inherit}
+.path-bar button.primary{background:#2a6f9b;border-color:#8ed9ff}
+.path-bar button:disabled{opacity:.45}
+body.computer .path-bar{bottom:calc(112px + env(safe-area-inset-bottom,0px))}

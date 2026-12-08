@@ -208,12 +208,31 @@
   <h3 class="presentation-subheading">Labels</h3>
   <select id="presentation-labels" size="4" aria-label="Animation labels" title="Pinned to the model from the arrival at one view until the camera reaches the view after another"></select>
   <div class="presentation-actions"><button id="label-add" type="button" disabled>Add label…</button><button id="label-edit" type="button" disabled>Edit…</button><button id="label-delete" type="button" disabled>Delete</button></div>
+  <h3 class="presentation-subheading">Water</h3>
+  <select id="presentation-effects" size="3" aria-label="Water effects" title="Rain over an area, water flowing along a line, from the arrival at one view until the camera reaches the view after another"></select>
+  <div class="presentation-actions"><button id="effect-rain" type="button" disabled>Add rain…</button><button id="effect-flow" type="button" disabled>Add flow…</button><button id="effect-edit" type="button" disabled>Edit…</button><button id="effect-delete" type="button" disabled>Delete</button></div>
   <div class="presentation-actions"><button id="presentation-new" type="button">New</button><button id="presentation-load" type="button">Load .lxa…</button><button id="presentation-save" type="button">Save .lxa…</button><button id="presentation-mp4" type="button" disabled>Save MP4…</button></div>
   <label class="speed-control">Speed <select id="presentation-speed" aria-label="Animation speed" title="Every duration divided by this when played and in MP4; the .lxa file keeps its own"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option></select></label>
   <label class="presentation-caption">Caption <input id="presentation-caption" type="text" autocomplete="off" placeholder="The model's name" title="Shown at the bottom of the MP4 instead of the model's name; saved in the .lxa"/></label>
   <label><input id="presentation-loop" type="checkbox" checked/> Loop animation</label><label><input id="presentation-scene-changes" type="checkbox"/> Scene changes</label>
   <input id="presentation-file" type="file" accept=".lxa,.xml" hidden/>
-</dialog><dialog id="label-dialog" aria-labelledby="label-title"><h2 id="label-title">Animation label</h2><form>
+</dialog><dialog id="effect-dialog" aria-labelledby="effect-title"><h2 id="effect-title">Rain</h2><form>
+  <p id="effect-summary" class="effect-summary"></p>
+  <div class="label-place"><button id="effect-draw" type="button">Draw the area again…</button></div>
+  <label>Name <input id="effect-name" type="text" autocomplete="off" maxlength="120" placeholder="optional, for the list"/></label>
+  <label><span id="effect-intensity-label">Intensity</span> <select id="effect-intensity"><option value="1">Light</option><option value="2">Moderate</option><option value="3">Heavy</option><option value="4">Downpour</option></select></label>
+  <label class="effect-rain" title="Empty: from the size of the area">Falls from (m above ground) <input id="effect-height" type="number" min="1" step="any"/></label>
+  <label class="effect-flow">Width (m) <input id="effect-width" type="number" min="0.05" step="any" placeholder="1"/></label>
+  <label class="effect-flow" title="Seconds the water takes from the first point to the last">Takes from start to end (s) <input id="effect-duration" type="number" min="0.5" step="any" placeholder="8"/></label>
+  <label class="effect-flow">Colour <select id="effect-colour"><option value="blue">Clear blue</option><option value="turquoise">Turquoise</option><option value="muddy">Muddy (flood)</option></select></label>
+  <label>Shown from view <select id="effect-from"></select></label>
+  <label>through view <select id="effect-to" title="Shown until the camera reaches the view after this one"></select></label>
+  <label title="Seconds after the camera arrives at the first view, e.g. during a hold">Appears after (s) <input id="effect-delay" type="number" min="0" step="any" placeholder="0: on arrival"/></label>
+  <label title="Empty: until the camera reaches the view after the last one">Shown for (s) <input id="effect-length" type="number" min="0.1" step="any" placeholder="until the next view"/></label>
+  <div class="image-save-actions"><button id="effect-cancel" type="button">Cancel</button><button type="submit">Apply</button></div>
+</form></dialog>
+<div id="path-bar" class="path-bar" hidden><span id="path-count"></span><button id="path-undo" type="button">Undo point</button><button id="path-done" type="button" class="primary">Done</button><button id="path-cancel" type="button">Cancel</button></div>
+<dialog id="label-dialog" aria-labelledby="label-title"><h2 id="label-title">Animation label</h2><form>
   <label>Heading <input id="label-heading" type="text" autocomplete="off" maxlength="200" placeholder="optional, in bold"/></label>
   <label class="label-text">Text <textarea id="label-text" rows="3" maxlength="1000" placeholder="e.g. Krakova hola 1752 m (Enter: new line)"></textarea></label>
   <label>Icon <select id="label-icon"><option value="peak">Peak</option><option value="entrance">Cave entrance</option><option value="spring">Spring</option><option value="sinkhole">Sinkhole</option><option value="point">Point</option><option value="none">Text only</option></select></label>

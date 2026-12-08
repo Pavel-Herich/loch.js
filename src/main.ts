@@ -62,6 +62,7 @@ import { applyImageBackground, setAnnotationContrast } from './image-print-theme
 import { initializePresentation } from './presentation-ui';
 import { capturePresentationCamera, presentationCamera, type PresentationPose } from './presentation-timeline';
 import { applySceneSettings, blendSceneSettings, registerSceneControl, snapshotPresentationControls } from './presentation-scene';
+import { WaterEffects } from './water-effects';
 import { PresentationGuides } from './presentation-guides';
 import { readPresentationXml } from './presentation-file';
 import { AnimationWakeLock } from './screen-wake-lock';
@@ -92,6 +93,9 @@ const walls = new THREE.Group(), lines = new THREE.Group(); scene.add(walls, lin
 const surfaceGroup = new THREE.Group(); scene.add(surfaceGroup);
 // Animation cameras and their path, shown while an animation is stopped.
 const presentationGuides = new PresentationGuides(); scene.add(presentationGuides.group);
+// Rain and flowing water of animations.
+const water = new WaterEffects(); scene.add(water.group);
+const terrainHeight = (east: number, north: number) => surfaceScene.heightAt(east, north);
 const boundingBox = new THREE.Box3Helper(new THREE.Box3(), 0xff0000);
 boundingBox.visible = false;
 scene.add(boundingBox);
@@ -3348,9 +3352,9 @@ let filmSeconds: number | undefined, labelShown = '';
 /** While a label's place is being picked: called with it (S-JTSK), or undefined when cancelled. */
 let labelPick: ((point?: [number, number, number]) => void) | undefined, labelPickDown: { x: number; y: number } | undefined;
 function endLabelPick(point?: [number, number, number]) { const done = labelPick; labelPick = undefined; pivotHint.hidden = true; done?.(point); }
-canvas.addEventListener('pointerdown', event => { if (labelPick) labelPickDown = { x: event.clientX, y: event.clientY }; }, { capture: true });
+canvas.addEventListener('pointerdown', event => { if (labelPick || pathPick) labelPickDown = { x: event.clientX, y: event.clientY }; }, { capture: true });
 canvas.addEventListener('click', event => {
-  if (!labelPick) return;
+  if (!labelPick && !pathPick) return;
   event.stopImmediatePropagation();
   // A drag turns the view; only a click picks.
   if (labelPickDown && Math.hypot(event.clientX - labelPickDown.x, event.clientY - labelPickDown.y) > 6) return;
@@ -3362,10 +3366,73 @@ canvas.addEventListener('click', event => {
     const local = pickModelPoint(camera, [walls, surfaceGroup, lines], ndc, rect.height, controls.target);
     if (local) point = [local.x + worldOrigin.x, local.y + worldOrigin.y, local.z + worldOrigin.z];
   }
+  if (pathPick) {
+    if (point) { pathPick.points.push(point); updatePathPreview(); }
+    else pivotHint.textContent = `Nothing there. ${pathHint(pathPick.kind)}`;
+    return;
+  }
   if (point) endLabelPick(point);
   else pivotHint.textContent = 'Nothing there. Click a wall, the surface, a centreline shot or a symbol · Esc cancels';
 }, { capture: true });
 document.addEventListener('keydown', event => { if (labelPick && event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); endLabelPick(); } }, { capture: true });
+
+/**
+ * Drawing the area of rain or the line of flowing water: clicks add points (a wall, the surface,
+ * a centreline shot or a symbol), shown as they come; Done or Enter finishes, Esc cancels.
+ */
+let pathPick: { kind: 'rain' | 'flow'; points: [number, number, number][]; resolve(points?: [number, number, number][]): void } | undefined;
+const pathBar = document.querySelector<HTMLElement>('#path-bar')!;
+const pathPreview = new THREE.Group(); pathPreview.renderOrder = 20; scene.add(pathPreview);
+const pathHint = (kind: 'rain' | 'flow') => kind === 'rain'
+  ? 'Click the corners of the rain area (on the surface or in the model) · Done or Enter finishes · Esc cancels'
+  : 'Click along the water from its source downstream · Done or Enter finishes · Esc cancels';
+const pathMinimum = (kind: 'rain' | 'flow') => kind === 'rain' ? 3 : 2;
+function updatePathPreview() {
+  for (const child of [...pathPreview.children]) { pathPreview.remove(child); const object = child as THREE.Line; object.geometry.dispose(); (object.material as THREE.Material).dispose(); }
+  if (pathPick?.points.length) {
+    const points = pathPick.points.map(([x, y, z]) => new THREE.Vector3(x - worldOrigin.x, y - worldOrigin.y, z - worldOrigin.z));
+    const colour = pathPick.kind === 'rain' ? '#8ed9ff' : '#3aa0ff';
+    const geometry = new THREE.BufferGeometry().setFromPoints(points);
+    const line = pathPick.kind === 'rain' && points.length > 2 ? new THREE.LineLoop(geometry, new THREE.LineBasicMaterial({ color: colour, depthTest: false, transparent: true }))
+      : new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: colour, depthTest: false, transparent: true }));
+    const dots = new THREE.Points(geometry.clone(), new THREE.PointsMaterial({ color: '#ffffff', size: 7, sizeAttenuation: false, depthTest: false, transparent: true }));
+    line.renderOrder = dots.renderOrder = 20; line.frustumCulled = dots.frustumCulled = false;
+    pathPreview.add(line, dots);
+  }
+  if (pathPick) {
+    const count = pathPick.points.length, needed = pathMinimum(pathPick.kind);
+    document.querySelector('#path-count')!.textContent = `${count} point${count === 1 ? '' : 's'}${count < needed ? ` · at least ${needed}` : ''}`;
+    document.querySelector<HTMLButtonElement>('#path-done')!.disabled = count < needed;
+    document.querySelector<HTMLButtonElement>('#path-undo')!.disabled = !count;
+    pivotHint.textContent = pathHint(pathPick.kind); pivotHint.hidden = false;
+  }
+  invalidateView();
+}
+function endPathPick(finish: boolean) {
+  const done = pathPick; pathPick = undefined;
+  pathBar.hidden = true; pivotHint.hidden = true; updatePathPreview();
+  done?.resolve(finish && done.points.length >= pathMinimum(done.kind) ? done.points : undefined);
+}
+document.querySelector('#path-undo')!.addEventListener('click', () => { pathPick?.points.pop(); updatePathPreview(); });
+document.querySelector('#path-done')!.addEventListener('click', () => endPathPick(true));
+document.querySelector('#path-cancel')!.addEventListener('click', () => endPathPick(false));
+document.addEventListener('keydown', event => {
+  if (!pathPick || (event.target as Element | null)?.closest?.('input, textarea, select')) return;
+  if (event.key === 'Escape') endPathPick(false);
+  else if (event.key === 'Enter') { if (pathPick.points.length >= pathMinimum(pathPick.kind)) endPathPick(true); }
+  else if (event.key === 'Backspace') { pathPick.points.pop(); updatePathPreview(); }
+  else return;
+  event.preventDefault(); event.stopImmediatePropagation();
+}, { capture: true });
+// A double click finishes (its second click added the same point again); it never turns the view meanwhile.
+canvas.addEventListener('dblclick', event => {
+  if (!pathPick && !labelPick) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  if (!pathPick) return;
+  const points = pathPick.points, last = points[points.length - 1], before = points[points.length - 2];
+  if (last && before && Math.hypot(last[0] - before[0], last[1] - before[1], last[2] - before[2]) < .01) points.pop();
+  if (points.length >= pathMinimum(pathPick.kind)) endPathPick(true); else updatePathPreview();
+}, { capture: true });
 // One speed for the autorotation (15 s a turn at 1×) and for animations played or exported.
 const SPEED_KEY = 'loch.js.speed';
 const speedControls = Array.from(document.querySelectorAll<HTMLSelectElement>('#animation-speed, #presentation-speed'));
@@ -3384,6 +3451,11 @@ const presentation = initializePresentation({
   pick: () => new Promise(resolve => {
     labelPick?.(); labelPick = resolve;
     pivotHint.textContent = 'Click the place for the label: a wall, the surface, a centreline shot or a symbol · Esc cancels'; pivotHint.hidden = false;
+  }),
+  pickPath: kind => new Promise(resolve => {
+    labelPick?.(); labelPick = undefined;
+    if (pathPick) endPathPick(false);
+    pathPick = { kind, points: [], resolve }; pathBar.hidden = false; updatePathPreview();
   }),
   capture: () => capturePresentationCamera(camera, controls.target, worldOrigin), walker: () => walker.enabled,
   canPlay: () => !activeBox.isEmpty() && !largeWorker && !loadingLargeWalls && !preparationPending && !exportRendering,
@@ -3558,6 +3630,7 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
     if (timeline.sceneChanges && sceneIndex >= 0 && nextIndex !== sceneIndex) blendSceneSettings(timeline.views[sceneIndex].scene, timeline.views[nextIndex].scene, blend);
     camera = view; controls.target.copy(target);
     lighting.updateCamera(); surfaceScene.updateCamera(camera.position);
+    water.show(presentation.effectsAt(filmSeconds), filmSeconds ?? performance.now() / 1000, worldOrigin, terrainHeight);
     if (imageDialog.animation() && (changed || filmFrames++ % refreshEvery === 0) && [...mapLayers.values()].some(state => state.on)) {
       for (const id of onDemandLayers()) refreshOnDemand(id);
       await mapsSettled(signal);
@@ -3622,6 +3695,8 @@ function frame(time = performance.now()) {
   if (labelKey !== labelShown) { labelShown = labelKey; invalidateView(); }
   // While an image or animation is rendered, its frames own the camera.
   if (exportRendering) return;
+  // Rain and flowing water move by the animation's clock while it plays, else by the wall clock.
+  if (water.show(presentation.effectsAt(), presentation.player.playing ? presentation.player.time : time / 1000, worldOrigin, terrainHeight)) invalidateView();
   const suspended = Boolean(largeWorker || (preparationPending && walls.visible) || document.hidden
     || imageDialog.dialog.open || presentation.editDialog.open);
   if (presentation.player.playing) {

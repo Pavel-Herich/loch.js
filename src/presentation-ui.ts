@@ -1,4 +1,5 @@
-import { LABEL_ICONS, Presentation, type AnimationLabel, type LabelIcon, type LxaCamera } from './presentation';
+import { LABEL_ICONS, Presentation, WATER_COLOURS, type AnimationEffect, type AnimationLabel, type LabelIcon, type LxaCamera, type WaterColour } from './presentation';
+import { lineLength, planArea, type ShownEffect } from './water-effects';
 import type { PositionLabel } from './station-labels';
 import { PresentationTimeline, type PresentationPose } from './presentation-timeline';
 import { PresentationPlayer } from './presentation-player';
@@ -13,7 +14,9 @@ type Host = { capture(): LxaCamera; walker(): boolean; apply(pose: PresentationP
   /** A place picked in the model (S-JTSK), for a label; undefined when cancelled. */
   pick?(): Promise<[number, number, number] | undefined>;
   /** The open model's name, offered as the animation's file name until it has one of its own. */
-  modelName?(): string };
+  modelName?(): string;
+  /** Points clicked in the model (S-JTSK) for an area (rain) or a line (flow); undefined when cancelled. */
+  pickPath?(kind: 'rain' | 'flow'): Promise<[number, number, number][] | undefined> };
 export function initializePresentation(host: Host) {
   let document = Presentation.create(), timeline = new PresentationTimeline([], true), filename = '', dirty = false, appliedScene = -1;
   const panel = globalThis.document.querySelector<HTMLDialogElement>('#presentation-panel')!;
@@ -52,6 +55,10 @@ export function initializePresentation(host: Host) {
     if (labelList) {
       labelAdd!.disabled = !ready || !timeline.views.length || !host.pick;
       labelEdit!.disabled = labelDelete!.disabled = labelList.selectedIndex < 0;
+    }
+    if (effectList) {
+      for (const id of ['rain', 'flow']) panel.querySelector<HTMLButtonElement>(`#effect-${id}`)!.disabled = !ready || !timeline.views.length || !host.pickPath;
+      panel.querySelector<HTMLButtonElement>('#effect-edit')!.disabled = panel.querySelector<HTMLButtonElement>('#effect-delete')!.disabled = effectList.selectedIndex < 0;
     }
   }
   // Labels pinned to the model, shown between two views.
@@ -177,6 +184,118 @@ export function initializePresentation(host: Host) {
       alpha: timeline.labelAlpha(label, time), key: String(index), hide: label.hide !== false })).filter(label => label.alpha > 0);
   }
 
+  // Water: rain over an area and water flowing along a line, shown between two views like labels.
+  const effectList = globalThis.document.querySelector<HTMLSelectElement>('#presentation-effects');
+  const effectDialog = globalThis.document.querySelector<HTMLDialogElement>('#effect-dialog');
+  const effectField = (name: string) => effectDialog!.querySelector<HTMLInputElement & HTMLSelectElement>(`#effect-${name}`)!;
+  let effectEditing = -1, effectDraft: AnimationEffect | undefined, effectDrawing = false, effectPoints: [number, number, number][] = [], effectKind: 'rain' | 'flow' = 'rain';
+  const RAIN_NAMES = ['', 'Light', 'Moderate', 'Heavy', 'Downpour'], FLOW_NAMES = ['', 'Trickle', 'Stream', 'Strong', 'Flood'];
+  const size = (effect: Pick<AnimationEffect, 'kind' | 'points'>) => {
+    if (effect.kind === 'rain') { const area = planArea(effect.points); return area >= 10_000 ? `${(area / 10_000).toFixed(area >= 1e6 ? 0 : 2)} ha` : `${Math.round(area)} m²`; }
+    const length = lineLength(effect.points); return length >= 1000 ? `${(length / 1000).toFixed(2)} km` : `${Math.round(length)} m`;
+  };
+  function rebuildEffects(selected = effectList?.selectedIndex ?? -1) {
+    if (!effectList) return;
+    const effects = document.effects();
+    effectList.replaceChildren(...effects.map((effect, index) => {
+      const option = globalThis.document.createElement('option'); option.value = String(index);
+      const timing = `${effect.delay ? ` +${effect.delay} s` : ''}${effect.length ? ` for ${effect.length} s` : ''}`;
+      const what = effect.name || `${effect.kind === 'rain' ? `Rain (${RAIN_NAMES[effect.intensity].toLowerCase()})` : `Flow (${FLOW_NAMES[effect.intensity].toLowerCase()})`}, ${size(effect)}`;
+      option.textContent = `${what} · ${effect.from === effect.to ? viewName(effect.from) : `${viewName(effect.from)} – ${viewName(effect.to)}`}${timing}`;
+      return option;
+    }));
+    effectList.selectedIndex = Math.max(-1, Math.min(selected, effects.length - 1));
+  }
+  function openEffect(effect: AnimationEffect, index: number) {
+    if (!effectDialog) return;
+    effectEditing = index; effectKind = effect.kind; effectPoints = effect.points.map(point => [...point] as [number, number, number]);
+    const rain = effect.kind === 'rain';
+    effectDialog.classList.toggle('rain', rain); effectDialog.classList.toggle('flow', !rain);
+    effectDialog.querySelector('#effect-title')!.textContent = rain ? 'Rain' : 'Flowing water';
+    effectField('draw').textContent = rain ? 'Draw the area again…' : 'Draw the line again…';
+    effectDialog.querySelector('#effect-intensity-label')!.textContent = rain ? 'Intensity' : 'Amount of water';
+    effectField('intensity').replaceChildren(...[1, 2, 3, 4].map(level => new Option((rain ? RAIN_NAMES : FLOW_NAMES)[level], String(level))));
+    for (const name of ['from', 'to']) effectField(name).replaceChildren(...timeline.views.map((view, i) => new Option(view.name, String(i))));
+    effectField('name').value = effect.name ?? ''; effectField('intensity').value = String(effect.intensity);
+    effectField('height').value = effect.height ? String(effect.height) : ''; effectField('width').value = effect.width ? String(effect.width) : '';
+    effectField('duration').value = effect.duration ? String(effect.duration) : ''; effectField('colour').value = effect.colour ?? 'blue';
+    effectField('from').value = String(effect.from); effectField('to').value = String(effect.to);
+    effectField('delay').value = effect.delay ? String(effect.delay) : ''; effectField('length').value = effect.length ? String(effect.length) : '';
+    effectSummary();
+    effectDraft = effect;
+    effectDialog.showModal();
+  }
+  function effectSummary() {
+    const shape = { kind: effectKind, points: effectPoints };
+    effectDialog!.querySelector('#effect-summary')!.textContent = effectKind === 'rain'
+      ? `An area of ${size(shape)} with ${effectPoints.length} corners; the drops fall on the terrain (or the area's height).`
+      : `A line of ${size(shape)} through ${effectPoints.length} points; the water flows from the first point to the last.`;
+  }
+  /** The effect as the dialog describes it now. */
+  function effectFromForm(): AnimationEffect {
+    const from = Number(effectField('from').value), to = Number(effectField('to').value);
+    const effect: AnimationEffect = { kind: effectKind, points: effectPoints, from: Math.min(from, to), to: Math.max(from, to), intensity: Math.max(1, Math.min(4, Number(effectField('intensity').value) || 2)) };
+    const name = effectField('name').value.trim(); if (name) effect.name = name;
+    const positive = (field: string) => { const value = effectField(field).valueAsNumber; return value > 0 ? value : undefined; };
+    if (positive('delay')) effect.delay = positive('delay');
+    if (positive('length')) effect.length = positive('length');
+    if (effectKind === 'rain') { if (positive('height')) effect.height = positive('height'); }
+    else {
+      if (positive('width')) effect.width = positive('width');
+      if (positive('duration')) effect.duration = positive('duration');
+      const colour = effectField('colour').value as WaterColour;
+      if (colour !== 'blue' && WATER_COLOURS.includes(colour)) effect.colour = colour;
+    }
+    return effect;
+  }
+  const updateEffectDraft = () => { if (effectDialog?.open) effectDraft = effectFromForm(); };
+  effectDialog?.addEventListener('input', updateEffectDraft);
+  effectDialog?.addEventListener('change', updateEffectDraft);
+  effectDialog?.addEventListener('close', () => { if (!effectDrawing) effectDraft = undefined; });
+  effectDialog?.addEventListener('keydown', event => { if (event.key !== 'Escape') event.stopPropagation(); });
+  effectDialog?.querySelector('#effect-cancel')?.addEventListener('click', () => effectDialog.close());
+  effectDialog?.querySelector('form')!.addEventListener('submit', event => {
+    event.preventDefault(); if (!(event.currentTarget as HTMLFormElement).reportValidity()) return;
+    const effects = document.effects(), effect = effectFromForm();
+    if (effectEditing < 0) effects.push(effect); else effects[effectEditing] = effect;
+    document.setEffects(effects); dirty = true; title.textContent = 'Animation *';
+    effectDialog.close(); rebuildEffects(effectEditing < 0 ? effects.length - 1 : effectEditing); refresh();
+  });
+  /** Draws the area or line (again); the dialog steps aside meanwhile and comes back as it was. */
+  async function drawEffect(kind: 'rain' | 'flow', kept?: AnimationEffect, index = -1) {
+    if (!host.pickPath) return;
+    player.stop();
+    if (effectDialog?.open) { effectDrawing = true; effectDialog.close(); effectDrawing = false; }
+    effectDraft = kept;
+    const points = await host.pickPath(kind);
+    if (points) openEffect(kept ? { ...kept, points } : { kind, points, from: Math.max(0, list.selectedIndex), to: Math.max(0, list.selectedIndex), intensity: 2 }, index);
+    else if (kept) openEffect(kept, index);
+    else effectDraft = undefined;
+  }
+  globalThis.document.querySelector('#effect-rain')?.addEventListener('click', () => void drawEffect('rain'));
+  globalThis.document.querySelector('#effect-flow')?.addEventListener('click', () => void drawEffect('flow'));
+  effectDialog?.querySelector('#effect-draw')?.addEventListener('click', () => void drawEffect(effectKind, effectFromForm(), effectEditing));
+  globalThis.document.querySelector('#effect-edit')?.addEventListener('click', () => { const effect = document.effects()[effectList!.selectedIndex]; if (effect) openEffect(effect, effectList!.selectedIndex); });
+  globalThis.document.querySelector('#effect-delete')?.addEventListener('click', () => {
+    const effects = document.effects(); effects.splice(effectList!.selectedIndex, 1);
+    document.setEffects(effects); dirty = true; title.textContent = 'Animation *'; rebuildEffects(); refresh();
+  });
+  effectList?.addEventListener('change', () => refresh());
+  effectList?.addEventListener('dblclick', () => panel.querySelector<HTMLButtonElement>('#effect-edit')?.click());
+  /** The effects to show now, as labelsAt: a film's frame, playback, or the selected view while the editor is open. */
+  function effectsAt(seconds?: number): ShownEffect[] {
+    const effects = document.effects();
+    if (effectDraft && seconds === undefined && !player.playing) { if (effectEditing < 0) effects.push(effectDraft); else effects[effectEditing] = effectDraft; }
+    if (!effects.length || !timeline.views.length) return [];
+    const time = seconds ?? (player.playing ? player.time : undefined);
+    if (time === undefined) {
+      const selected = list.selectedIndex;
+      if (!panel.open || selected < 0) return [];
+      return effects.map((effect, index) => ({ effect, alpha: 1, key: String(index) })).filter(({ effect }) => effect.from <= selected && selected <= effect.to);
+    }
+    return effects.map((effect, index) => ({ effect, alpha: timeline.labelAlpha(effect, time, 1), key: String(index) })).filter(shown => shown.alpha > 0);
+  }
+
   function rebuild(selected = list.selectedIndex) {
     const speed = host.speed?.() ?? 1;
     const views = document.views().map(view => speed === 1 ? view : { ...view, duration: view.duration / speed, rotationDuration: view.rotationDuration / speed, hold: (view.hold ?? 0) / speed });
@@ -192,7 +311,7 @@ export function initializePresentation(host: Host) {
     loop.checked = document.loop; sceneChanges.checked = document.sceneChanges;
     if (caption && globalThis.document.activeElement !== caption) caption.value = document.caption;
     title.textContent = `Animation${dirty ? ' *' : ''}`;
-    rebuildLabels();
+    rebuildLabels(); rebuildEffects();
     summary.textContent = `${timeline.views.length} views · ${timeline.duration.toFixed(2).replace(/\.00$/, '')} seconds${document.loop ? ' · loop' : ''}${speed === 1 ? '' : ` · speed ${speed}×`}`;
     refresh();
   }
@@ -234,14 +353,14 @@ export function initializePresentation(host: Host) {
         }
       }
       own.document.title = 'Animation'; own.document.body.classList.add('presentation-window');
-      own.document.body.append(...[panel, edit, labelDialog].filter((element): element is HTMLDialogElement => Boolean(element)));
+      own.document.body.append(...[panel, edit, labelDialog, effectDialog].filter((element): element is HTMLDialogElement => Boolean(element)));
       panel.classList.add('detached'); if (!panel.open) panel.show();
       detached = own; detachButton.textContent = '⇲'; detachButton.title = 'Back into the page'; detachButton.setAttribute('aria-label', detachButton.title);
       own.document.addEventListener('keydown', escape);
       own.addEventListener('pagehide', () => {
         detached = undefined; panel.classList.remove('detached');
         const open = panel.open;
-        globalThis.document.body.append(...[panel, edit, labelDialog].filter((element): element is HTMLDialogElement => Boolean(element)));
+        globalThis.document.body.append(...[panel, edit, labelDialog, effectDialog].filter((element): element is HTMLDialogElement => Boolean(element)));
         if (open) { panel.close(); panel.show(); }
         detachButton.textContent = '⧉'; detachButton.title = 'Move into a window of its own'; detachButton.setAttribute('aria-label', detachButton.title);
         refresh();
@@ -313,7 +432,7 @@ export function initializePresentation(host: Host) {
   return { player, loadFile, refresh, toggle, timeline: () => timeline, resetScene() { appliedScene = -1; },
     /** Rebuild the timeline (after a speed change), keeping the selected view. */
     rebuild() { player.stop(); rebuild(); },
-    labelsAt,
+    labelsAt, effectsAt,
     /** The film's caption (empty: the model's name). */
     caption: () => document.caption.trim(),
     /** The view-edit dialog (in the page or in the editor's own window). */

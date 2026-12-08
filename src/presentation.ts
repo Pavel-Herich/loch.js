@@ -10,6 +10,21 @@ export const LABEL_ICONS: LabelIcon[] = ['peak', 'entrance', 'spring', 'sinkhole
  * arrival at view `from` until it reaches the view after `to` (indices), fading in and out; or
  * from `delay` seconds after that arrival, for `length` seconds (e.g. during a hold).
  */
+/** Water: rain falling over an area, or water flowing along a line (from its first point to its last). */
+export type WaterColour = 'blue' | 'turquoise' | 'muddy';
+export const WATER_COLOURS: WaterColour[] = ['blue', 'turquoise', 'muddy'];
+export type AnimationEffect = {
+  kind: 'rain' | 'flow'; name?: string;
+  /** S-JTSK: rain, the outline of the area; flow, the line the water follows. */
+  points: [number, number, number][];
+  from: number; to: number; delay?: number; length?: number;
+  /** 1–4: rain from light to a downpour; flow from a trickle to a flood. */
+  intensity: number;
+  /** Rain: how high above the ground the drops start (m; none: from the size of the area). */
+  height?: number;
+  /** Flow: the width of the water (m; none: 1 m) and the seconds it takes from start to end (none: 8). */
+  width?: number; duration?: number; colour?: WaterColour;
+};
 export type AnimationLabel = {
   /** The text; Enter starts a new line. */
   text: string;
@@ -82,12 +97,52 @@ export class Presentation {
       this.root.appendChild(node);
     }
   }
-  /** Keep labels on the same views when a view is added (+1 from `index` on) or removed (−1 after it). */
+  /** Water effects (rain over an area, water flowing along a line), kept as LochJsEffect elements. */
+  effects(): AnimationEffect[] {
+    const number = (value: string | null, fallback: number) => value !== null && value.trim() !== '' && Number.isFinite(Number(value)) ? Number(value) : fallback;
+    return children(this.root).filter(node => node.tagName === 'LochJsEffect').flatMap(node => {
+      const kind = node.getAttribute('kind') === 'flow' ? 'flow' as const : 'rain' as const;
+      const points = (node.getAttribute('points') ?? '').split(';').map(point => point.trim().split(/[\s,]+/).map(Number))
+        .filter(point => point.length === 3 && point.every(Number.isFinite)) as [number, number, number][];
+      if (points.length < (kind === 'rain' ? 3 : 2)) return [];
+      const effect: AnimationEffect = { kind, points, from: Math.max(0, Math.round(number(node.getAttribute('from'), 0))), to: Math.max(0, Math.round(number(node.getAttribute('to'), 0))),
+        intensity: Math.max(1, Math.min(4, Math.round(number(node.getAttribute('intensity'), 2)))) };
+      const name = node.getAttribute('name'); if (name) effect.name = name;
+      const delay = number(node.getAttribute('delay'), 0), length = number(node.getAttribute('length'), 0);
+      if (delay > 0) effect.delay = delay;
+      if (length > 0) effect.length = length;
+      const height = number(node.getAttribute('height'), 0), width = number(node.getAttribute('width'), 0), duration = number(node.getAttribute('duration'), 0);
+      if (height > 0) effect.height = height;
+      if (width > 0) effect.width = width;
+      if (duration > 0) effect.duration = duration;
+      const colour = node.getAttribute('colour');
+      if (colour && WATER_COLOURS.includes(colour as WaterColour)) effect.colour = colour as WaterColour;
+      return [effect];
+    });
+  }
+  setEffects(effects: AnimationEffect[]) {
+    for (const node of children(this.root).filter(item => item.tagName === 'LochJsEffect')) this.root.removeChild(node);
+    for (const effect of effects) {
+      const node = this.document.createElement('LochJsEffect');
+      node.setAttribute('kind', effect.kind);
+      if (effect.name?.trim()) node.setAttribute('name', effect.name.trim());
+      node.setAttribute('points', effect.points.map(point => point.map(value => value.toFixed(3)).join(' ')).join(';'));
+      for (const [name, value] of Object.entries({ from: effect.from, to: effect.to, intensity: effect.intensity, delay: effect.delay, length: effect.length,
+        height: effect.height, width: effect.width, duration: effect.duration, colour: effect.colour })) if (value !== undefined && value !== 0) node.setAttribute(name, String(value));
+      if (effect.from === 0) node.setAttribute('from', '0');
+      if (effect.to === 0) node.setAttribute('to', '0');
+      this.root.appendChild(node);
+    }
+  }
+  /** Labels and effects, which both span views, changed together. */
+  private respan(change: <T extends { from: number; to: number }>(item: T) => T, labels = this.labels(), effects = this.effects()) {
+    this.setLabels(labels.map(change));
+    this.setEffects(effects.map(change));
+  }
+  /** Keep labels and effects on the same views when a view is added (+1 from `index` on) or removed (−1 after it). */
   private shiftLabels(index: number, delta: 1 | -1) {
-    this.setLabels(this.labels().map(label => {
-      const shift = (value: number) => delta > 0 ? (value >= index ? value + 1 : value) : (value > index ? value - 1 : value);
-      return { ...label, from: shift(label.from), to: shift(label.to) };
-    }));
+    const shift = (value: number) => delta > 0 ? (value >= index ? value + 1 : value) : (value > index ? value - 1 : value);
+    this.respan(item => ({ ...item, from: shift(item.from), to: shift(item.to) }));
   }
   views(): LxaView[] {
     let fallback = this.defaults;
@@ -144,16 +199,20 @@ export class Presentation {
   remove(index: number) {
     const node = this.elements[index];
     if (!node) return;
-    const labels = this.labels(); node.parentNode?.removeChild(node);
-    this.setLabels(labels.map(label => ({ ...label, from: label.from > index ? label.from - 1 : label.from, to: label.to > index || label.to === index && label.to > label.from ? label.to - 1 : label.to }))
-      .map(label => ({ ...label, from: Math.max(0, Math.min(label.from, this.count - 1)), to: Math.max(0, Math.min(label.to, this.count - 1)) })));
+    // Read before the view goes (labels are clamped to the views there are).
+    const labels = this.labels(), effects = this.effects();
+    node.parentNode?.removeChild(node);
+    this.respan(item => {
+      const from = item.from > index ? item.from - 1 : item.from, to = item.to > index || item.to === index && item.to > item.from ? item.to - 1 : item.to;
+      return { ...item, from: Math.max(0, Math.min(from, this.count - 1)), to: Math.max(0, Math.min(to, this.count - 1)) };
+    }, labels, effects);
   }
   move(index: number, delta: -1 | 1) {
     const elements = this.elements, node = elements[index], other = elements[index + delta];
     if (!node || !other) return index;
-    // Labels stay with their views.
+    // Labels and effects stay with their views.
     const swap = (value: number) => value === index ? index + delta : value === index + delta ? index : value;
-    this.setLabels(this.labels().map(label => { const a = swap(label.from), b = swap(label.to); return { ...label, from: Math.min(a, b), to: Math.max(a, b) }; }));
+    this.respan(item => { const a = swap(item.from), b = swap(item.to); return { ...item, from: Math.min(a, b), to: Math.max(a, b) }; });
     this.root.insertBefore(node, delta < 0 ? other : other.nextSibling); return index + delta;
   }
   xml() {
