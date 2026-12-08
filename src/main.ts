@@ -63,6 +63,7 @@ import { initializePresentation } from './presentation-ui';
 import { capturePresentationCamera, presentationCamera, type PresentationPose } from './presentation-timeline';
 import { applySceneSettings, blendSceneSettings, registerSceneControl, snapshotPresentationControls } from './presentation-scene';
 import { WaterEffects } from './water-effects';
+import { WaterComposite } from './water-composite';
 import { curveHandles, drape, mirrorHandle, sampleCurve, type Handles, type Vec3 } from './water-curve';
 import { PresentationGuides } from './presentation-guides';
 import { readPresentationXml } from './presentation-file';
@@ -95,7 +96,10 @@ const surfaceGroup = new THREE.Group(); scene.add(surfaceGroup);
 // Animation cameras and their path, shown while an animation is stopped.
 const presentationGuides = new PresentationGuides(); scene.add(presentationGuides.group);
 // Rain and flowing water of animations.
-const water = new WaterEffects(); scene.add(water.group);
+const water = new WaterEffects(); scene.add(water.group, water.under);
+const waterComposite = new WaterComposite();
+/** The water moved and must be drawn again (over the stored picture of a still view); when it last moved. */
+let waterDirty = false, waterMoved = 0;
 const terrainHeight = (east: number, north: number) => surfaceScene.heightAt(east, north);
 const boundingBox = new THREE.Box3Helper(new THREE.Box3(), 0xff0000);
 boundingBox.visible = false;
@@ -134,7 +138,7 @@ function reportPreparation() {
   setStatusProgress(status, progress);
 }
 function invalidateView() {
-  sceneDirty = true; viewRefined = false; lastViewChange = performance.now();
+  sceneDirty = true; viewRefined = false; lastViewChange = performance.now(); waterComposite.valid = false;
   progressiveView?.dispose(); progressiveView = undefined;
   preparation?.dispose(); preparation = undefined;
   if (!largeWorker && !loadingError) {
@@ -142,6 +146,12 @@ function invalidateView() {
     else { setStatusProgress(status); updateLargeStatus(); }
   }
 }
+/**
+ * Something moving in the model (rain, flowing water) needs the view drawn again, while the view
+ * itself stays: the stationary refinement starts over later, but a model still being prepared
+ * keeps being prepared and the status is left alone.
+ */
+function redrawView() { waterDirty = true; waterMoved = performance.now(); }
 function reportLoadError(error: unknown, context: LoadContext) {
   loadingError = true; preparationPending = false;
   collapseAfterRender = false;
@@ -3574,7 +3584,7 @@ const presentation = initializePresentation({
     labelPick?.(); labelPick = resolve;
     pivotHint.textContent = 'Click the place for the label: a wall, the surface, a centreline shot or a symbol · Esc cancels'; pivotHint.hidden = false;
   }),
-  redraw: () => invalidateView(),
+  redraw: () => redrawView(),
   pickPath: (kind, start) => new Promise(resolve => {
     labelPick?.(); labelPick = undefined;
     if (pathPick) endPathPick(false);
@@ -3823,7 +3833,7 @@ function frame(time = performance.now()) {
   // While an image or animation is rendered, its frames own the camera.
   if (exportRendering) return;
   // Rain and flowing water move by the animation's clock while it plays, else by the wall clock.
-  if (water.show(presentation.effectsAt(), presentation.player.playing ? presentation.player.time : presentation.waterClock(time / 1000), worldOrigin, terrainHeight)) invalidateView();
+  if (water.show(presentation.effectsAt(), presentation.player.playing ? presentation.player.time : presentation.waterClock(time / 1000), worldOrigin, terrainHeight)) redrawView();
   const suspended = Boolean(largeWorker || (preparationPending && walls.visible) || document.hidden
     || imageDialog.dialog.open || presentation.editDialog.open);
   if (presentation.player.playing) {
@@ -3862,18 +3872,29 @@ function frame(time = performance.now()) {
     }
     return;
   }
+  // A still view with moving water: the model's stored picture and the water over it.
+  const stillWater = water.shown && !presentation.player.playing;
+  if (!sceneDirty && waterDirty) {
+    waterDirty = false;
+    if (stillWater && waterComposite.valid) { waterComposite.present(renderer, camera, water.under, water.group); return; }
+    sceneDirty = true;
+  }
   if (sceneDirty) {
     lighting.updateCamera();
     const visible = walls.visible;
     if (!loadingLargeWalls) largeScene?.update(camera, detail.value === 'full');
     if (loadingLargeWalls) walls.visible = false;
-    renderer.render(scene, camera);
-    walls.visible = visible; sceneDirty = false;
+    if (stillWater) {
+      waterComposite.capture(renderer, scene, camera, [water.group, water.under], surfaceGroup, water.through && surfaceScene.transparency && surfaceScene.opacity < 1, surfaceScene.opacity);
+      waterComposite.present(renderer, camera, water.under, water.group);
+    } else { renderer.render(scene, camera); waterComposite.valid = false; }
+    walls.visible = visible; sceneDirty = false; waterDirty = false;
     finishFileLoading();
     return;
   }
+  // The stationary view is refined once the water stands still (stopped, or none).
   if (largeWorker || !largeScene || !largeModel || !walls.visible || detail.value === 'full' || loadingError
-    || viewRefined || performance.now() - lastViewChange < 500) return;
+    || viewRefined || performance.now() - lastViewChange < 500 || performance.now() - waterMoved < 600) return;
   try {
     progressiveView ??= new ProgressiveView(renderer, scene, camera, largeScene, surfaceGroup);
     if (!progressiveView.complete) progressiveView.step();

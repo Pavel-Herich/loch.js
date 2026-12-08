@@ -27,6 +27,8 @@ export type AnimationEffect = {
   /** Flow: the Bézier handles of each point (offsets before and after it; none: smooth), and whether it runs on the surface (laid on the terrain) or under it. */
   handles?: [[number, number, number], [number, number, number]][];
   ground?: 'surface' | 'under';
+  /** Flow under the surface: shown through the transparent surface as the cave is (none: yes). */
+  through?: boolean;
 };
 export type AnimationLabel = {
   /** The text; Enter starts a new line. */
@@ -113,6 +115,7 @@ export class Presentation {
       const handles = (node.getAttribute('handles') ?? '').split(';').map(pair => pair.trim().split(/[\s,]+/).map(Number)).filter(pair => pair.length === 6 && pair.every(Number.isFinite));
       if (kind === 'flow' && handles.length === points.length) effect.handles = handles.map(pair => [[pair[0], pair[1], pair[2]], [pair[3], pair[4], pair[5]]]);
       if (kind === 'flow') effect.ground = node.getAttribute('ground') === 'surface' ? 'surface' : 'under';
+      if (kind === 'flow' && node.getAttribute('through') === 'false') effect.through = false;
       const name = node.getAttribute('name'); if (name) effect.name = name;
       const delay = number(node.getAttribute('delay'), 0), length = number(node.getAttribute('length'), 0);
       if (delay > 0) effect.delay = delay;
@@ -136,6 +139,7 @@ export class Presentation {
       node.setAttribute('intensity', String(effect.intensity));
       if (effect.kind === 'flow' && effect.handles?.length === effect.points.length) node.setAttribute('handles', effect.handles.map(pair => [...pair[0], ...pair[1]].map(value => value.toFixed(3)).join(' ')).join(';'));
       if (effect.kind === 'flow') node.setAttribute('ground', effect.ground === 'surface' ? 'surface' : 'under');
+      if (effect.kind === 'flow' && effect.through === false) node.setAttribute('through', 'false');
       for (const [name, value] of Object.entries({ from: effect.from, to: effect.to, delay: effect.delay, length: effect.length,
         height: effect.height, width: effect.width, duration: effect.duration, colour: effect.colour })) if (value !== undefined && value !== 0) node.setAttribute(name, String(value));
       if (effect.from === 0) node.setAttribute('from', '0');

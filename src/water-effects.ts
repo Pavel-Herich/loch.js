@@ -10,9 +10,14 @@ import { curveHandles, drape, sampleCurve, type Vec3 } from './water-curve';
 export type ShownEffect = { effect: AnimationEffect; alpha: number; key: string };
 type HeightAt = (east: number, north: number) => number | undefined;
 
-/** Drizzle, light, moderate, heavy, downpour: drops (per m of the area's side) and how fast they fall (m/s, whatever the height). */
+/**
+ * Drizzle, light, moderate, heavy, downpour: drops (per m of the area's side) and how fast they
+ * fall (m/s over an area up to 60 m across). The speed grows with the area's size, so rain over a
+ * whole massif shows as rain, and never with the height it falls from.
+ */
 const RAIN_DROPS = [2, 5, 12, 26, 50];
 const RAIN_SPEED = [3, 6.5, 8, 9, 9.5];
+export const rainSpeed = (effect: AnimationEffect) => RAIN_SPEED[Math.max(0, Math.min(4, effect.intensity))] * Math.max(1, Math.sqrt(planArea(effect.points)) / 60);
 const FLOW_LANES = [0, 2, 4, 7, 11];
 const WATER: Record<WaterColour, [THREE.Color, THREE.Color]> = {
   blue: [new THREE.Color('#2f7fd6'), new THREE.Color('#d8efff')],
@@ -58,13 +63,13 @@ export function rainHeight(effect: AnimationEffect) {
   return effect.height && effect.height > 0 ? effect.height : Math.max(15, Math.min(400, Math.sqrt(planArea(effect.points)) * .35));
 }
 
-interface Item { object: THREE.Object3D; update(seconds: number, alpha: number): void; dispose(): void }
+interface Item { object: THREE.Object3D; update(seconds: number, alpha: number): void; dispose(): void; through?: boolean }
 
 function rainItem(effect: AnimationEffect, origin: THREE.Vector3, heightAt: HeightAt, seed: number): Item {
   const outline = effect.points.map(([x, y, z]) => [x - origin.x, y - origin.y, z - origin.z]);
   const area = planArea(outline), height = rainHeight(effect);
   const level = Math.max(0, Math.min(4, effect.intensity)), drizzle = level === 0;
-  const count = Math.round(Math.max(drizzle ? 60 : 150, Math.min(40_000, RAIN_DROPS[level] * Math.sqrt(area))));
+  const count = Math.round(Math.max(drizzle ? 60 : 150, Math.min(20_000, RAIN_DROPS[level] * Math.sqrt(area))));
   const xs = outline.map(point => point[0]), ys = outline.map(point => point[1]);
   const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   const plane = outline.reduce((sum, point) => sum + point[2], 0) / outline.length;
@@ -79,7 +84,7 @@ function rainItem(effect: AnimationEffect, origin: THREE.Vector3, heightAt: Heig
     phase[i] = next(); pace[i] = .85 + next() * .3; i++;
   }
   // Drops fall at the speed of rain (drizzle slowly), however high they start; a streak is what they fall in a tenth of a second.
-  const speed = RAIN_SPEED[level], period = height / speed, streak = speed * (drizzle ? .06 : .1), slant = .12;
+  const speed = rainSpeed(effect), period = height / speed, streak = speed * (drizzle ? .06 : .1), slant = .12;
   const positions = new Float32Array(count * 6);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -137,7 +142,9 @@ function flowItem(effect: AnimationEffect, origin: THREE.Vector3, heightAt: Heig
   bandGeometry.setAttribute('position', new THREE.BufferAttribute(band, 3)); bandGeometry.setIndex(index);
   const bandMaterial = new THREE.MeshBasicMaterial({ color: deep, transparent: true, opacity: .45, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const water = new THREE.Mesh(bandGeometry, bandMaterial);
-  water.renderOrder = 4;
+  // Under the surface, shown through the transparent terrain as the cave is: drawn before it.
+  const through = effect.ground !== 'surface' && effect.through !== false;
+  water.renderOrder = through ? -2 : 4;
 
   // Streaks of foam carried along, quicker in the middle of the flow.
   const spacing = Math.max(.35, width * .45);
@@ -154,11 +161,11 @@ function flowItem(effect: AnimationEffect, origin: THREE.Vector3, heightAt: Heig
   geometry.setAttribute('color', new THREE.BufferAttribute(colours, 4));
   const material = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, opacity: 1 });
   const streaks = new THREE.LineSegments(geometry, material);
-  streaks.frustumCulled = false; streaks.renderOrder = 6;
+  streaks.frustumCulled = false; streaks.renderOrder = through ? -1 : 6;
   const group = new THREE.Group(); group.add(water, streaks);
   const head = new THREE.Vector3(), tail = new THREE.Vector3(), fade = Math.min(total * .06, width * 3);
   return {
-    object: group,
+    object: group, through,
     update(seconds, alpha) {
       bandMaterial.opacity = .45 * alpha; material.opacity = alpha;
       for (let i = 0; i < count; i++) {
@@ -176,9 +183,13 @@ function flowItem(effect: AnimationEffect, origin: THREE.Vector3, heightAt: Heig
 }
 
 export class WaterEffects {
+  /** The water over everything, and the water under the surface that shows through it (drawn before the surface). */
   readonly group = new THREE.Group();
+  readonly under = new THREE.Group();
+  get shown() { return this.items.size > 0; }
+  get through() { return this.under.children.length > 0; }
   private items = new Map<string, { item: Item; build: string; seconds?: number; alpha?: number }>();
-  constructor() { this.group.name = 'water-effects'; }
+  constructor() { this.group.name = 'water-effects'; this.under.name = 'water-under-surface'; }
   /**
    * Shows these effects at this moment (seconds of the animation's clock); returns whether
    * anything changed, so the view must be drawn again (not while the water stands still).
@@ -189,18 +200,18 @@ export class WaterEffects {
     for (const { effect, alpha, key } of effects) {
       const build = `${JSON.stringify(effect)}|${origin.x},${origin.y},${origin.z}`;
       let entry = this.items.get(key);
-      if (entry && entry.build !== build) { this.group.remove(entry.item.object); entry.item.dispose(); entry = undefined; }
+      if (entry && entry.build !== build) { entry.item.object.removeFromParent(); entry.item.dispose(); entry = undefined; }
       if (!entry) {
         const seed = seedOf(build);
         entry = { item: effect.kind === 'rain' ? rainItem(effect, origin, heightAt, seed) : flowItem(effect, origin, heightAt, seed), build };
-        this.items.set(key, entry); this.group.add(entry.item.object);
+        this.items.set(key, entry); (entry.item.through ? this.under : this.group).add(entry.item.object);
       }
       const shown = Math.max(0, Math.min(1, alpha));
       if (entry.seconds !== seconds || entry.alpha !== shown) { entry.item.update(seconds, shown); entry.seconds = seconds; entry.alpha = shown; changed = true; }
       keep.add(key);
     }
-    for (const [key, entry] of this.items) if (!keep.has(key)) { this.group.remove(entry.item.object); entry.item.dispose(); this.items.delete(key); changed = true; }
+    for (const [key, entry] of this.items) if (!keep.has(key)) { entry.item.object.removeFromParent(); entry.item.dispose(); this.items.delete(key); changed = true; }
     return changed;
   }
-  clear() { for (const entry of this.items.values()) { this.group.remove(entry.item.object); entry.item.dispose(); } this.items.clear(); }
+  clear() { for (const entry of this.items.values()) { entry.item.object.removeFromParent(); entry.item.dispose(); } this.items.clear(); }
 }

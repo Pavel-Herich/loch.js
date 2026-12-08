@@ -593,3 +593,5 @@ body.light-view .webtopo-more,body.light-view .webtopo-head span{color:#4d6575}
 .path-bar button.primary{background:#2a6f9b;border-color:#8ed9ff}
 .path-bar button:disabled{opacity:.45}
 body.computer .path-bar{bottom:calc(112px + env(safe-area-inset-bottom,0px))}
+#effect-dialog label.effect-through input{width:auto}
+#effect-dialog label.effect-through[hidden]{display:none}

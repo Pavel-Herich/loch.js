@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import * as THREE from 'three';
 import { Presentation, type AnimationEffect } from '../src/presentation';
-import { WaterEffects, flowPath, lineLength, planArea, rainHeight } from '../src/water-effects';
+import { WaterEffects, flowPath, lineLength, planArea, rainHeight, rainSpeed } from '../src/water-effects';
 import { autoHandles, curveHandles, drape, mirrorHandle, sampleCurve } from '../src/water-curve';
 
 beforeEach(() => { vi.stubGlobal('DOMParser', DOMParser); vi.stubGlobal('XMLSerializer', XMLSerializer); });
@@ -89,6 +89,19 @@ describe('water effects in an animation', () => {
     expect(drape([[1, 2, 50]], () => undefined)).toEqual([[1, 2, 50]]);
   });
 
+  it('shows a flow under the surface through the transparent terrain unless told not to', () => {
+    const origin = new THREE.Vector3(0, 0, 400), order = (effect: AnimationEffect) => {
+      const effects = new WaterEffects(); effects.show([{ effect, alpha: 1, key: '0' }], 1, origin, () => undefined);
+      const orders: number[] = []; effects.group.traverse(object => { if (object instanceof THREE.Mesh || object instanceof THREE.LineSegments) orders.push(object.renderOrder); }); return orders;
+    };
+    expect(order(flow).every(value => value < 1)).toBe(true);
+    expect(order({ ...flow, through: false }).every(value => value > 2)).toBe(true);
+    expect(order({ ...flow, ground: 'surface' }).every(value => value > 2)).toBe(true);
+    const document = Presentation.create(); document.add(camera, false, {});
+    document.setEffects([{ ...flow, from: 0, to: 0, through: false }]);
+    expect(Presentation.parse(document.xml()).effects()[0].through).toBe(false);
+  });
+
   it('lays a flow on the surface on the terrain, and keeps one under it in space', () => {
     const terrain = (east: number) => 300 + east;
     const under = flowPath(flow, terrain), surface = flowPath({ ...flow, ground: 'surface' }, terrain);
@@ -108,7 +121,11 @@ describe('water effects in an animation', () => {
       return drops[Math.floor(drops.length / 2)] / .05;
     };
     const low = fall({ ...rain, height: 20 }), high = fall({ ...rain, height: 200 });
-    expect(low).toBeCloseTo(9, 0); expect(high).toBeCloseTo(9, 0);
-    expect(fall({ ...drizzle, height: 20 })).toBeCloseTo(3, 0);
+    // 100 m across: 100 / 60 times the speed of heavy rain over a small area, high or low.
+    expect(rainSpeed(rain)).toBeCloseTo(9 * 100 / 60, 9);
+    expect(low / rainSpeed(rain)).toBeCloseTo(1, 1); expect(high / rainSpeed(rain)).toBeCloseTo(1, 1);
+    expect(fall({ ...drizzle, height: 20 }) / (3 * 100 / 60)).toBeCloseTo(1, 1);
+    const small: AnimationEffect = { ...rain, points: [[0, 0, 500], [40, 0, 500], [40, 40, 500], [0, 40, 500]] };
+    expect(rainSpeed(small)).toBe(9);
   });
 });
