@@ -15,11 +15,14 @@ export function animationCamera(camera: ViewCamera, target: Vector3, size: Image
 }
 
 export function animationBitrate(size: ImageSize, fps: number, quality: AnimationQuality, water = false) {
-  // Rain and flowing water change fine detail all over every frame: two and a half times the bits, or the picture breaks into blocks.
-  const factor = (quality === 'high' ? 1.5 : quality === 'low' ? .5 : 1) * (water ? 2.5 : 1);
+  // Rain and flowing water change fine detail all over every frame: four times the bits, or the picture breaks into blocks.
+  const factor = (quality === 'high' ? 1.5 : quality === 'low' ? .5 : 1) * (water ? 4 : 1);
   return Math.min(20_000_000 * factor, Math.max(2_000_000 * factor, size.width * size.height * fps * .1 * factor));
 }
 
+const firefox = () => typeof navigator !== 'undefined' && /firefox/i.test(navigator.userAgent);
+/** How the last film was encoded: codec, rate control and the bitrate the file got. */
+export let lastFilmEncoding = '';
 /** The quantizer for a film with water: H.264 counts 0–51, VP9 and AV1 0–63 (lower is better). */
 export function waterQuantizer(codec: string, quality: AnimationQuality) {
   const level = quality === 'high' ? 0 : quality === 'medium' ? 1 : 2;
@@ -41,7 +44,10 @@ export async function encodeAnimation(size: ImageSize, render: (frame: number) =
   if (!codec) throw new Error(`MP4 encoding at ${size.width} × ${size.height} is unavailable. Try a smaller resolution or a current Chrome/Edge browser.`);
   // Rain and flowing water: constant quality (a quantizer, like a CRF), so frames full of drops get
   // the bits they need instead of breaking into blocks; a constant bitrate where the encoder cannot.
-  const quality = settings.water ? new Quality({ quantizer: waterQuantizer(codec, settings.quality), bitrate, bitrateMode: 'constant' }) : probe;
+  // Firefox takes no quantizer from a page (it would encode coarsely): a constant bitrate there.
+  const quantizer = settings.water && !firefox();
+  const quality = quantizer ? new Quality({ quantizer: waterQuantizer(codec, settings.quality), bitrate, bitrateMode: 'constant' })
+    : settings.water ? new Quality({ bitrate, bitrateMode: 'constant' }) : probe;
   const canvas = document.createElement('canvas'); canvas.width = size.width; canvas.height = size.height;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Could not create animation canvas');
@@ -64,6 +70,9 @@ export async function encodeAnimation(size: ImageSize, render: (frame: number) =
     }
     signal.throwIfAborted(); source.close(); await output.finalize(); signal.throwIfAborted();
     if (!target.buffer) throw new Error('MP4 encoding produced no data');
+    // What the film was encoded with, and the bitrate it got (an encoder that ignores the one asked shows here).
+    const actual = target.buffer.byteLength * 8 / (frameCount / fps);
+    lastFilmEncoding = `${{ avc: 'H.264', vp9: 'VP9', av1: 'AV1' }[codec as string] ?? codec}, ${quantizer ? `constant quality ${waterQuantizer(codec, settings.quality)}` : `${settings.water ? 'constant ' : ''}${(bitrate / 1e6).toFixed(0)} Mb/s asked`}, ${(actual / 1e6).toFixed(1)} Mb/s in the file`;
     return new Blob([target.buffer], { type: 'video/mp4' });
   } finally {
     if (output.state !== 'finalized' && output.state !== 'canceled') await output.cancel();

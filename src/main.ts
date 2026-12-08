@@ -3841,7 +3841,14 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
   try {
     restoreBackground = applyImageBackground(scene, lines, centreline.options.color === 'default', white);
     if (imageDialog.animation()) {
-      const { animationCamera, encodeAnimation } = await import('./save-animation');
+      const encoding = await import('./save-animation');
+      const { animationCamera } = encoding;
+      // A film with water tells how it was encoded (blocks in it point at the browser's encoder).
+      const encodeAnimation = async (...args: Parameters<typeof encoding.encodeAnimation>) => {
+        const blob = await encoding.encodeAnimation(...args);
+        if (args[4]?.water) announce(`Film encoded: ${encoding.lastFilmEncoding}.`, false, 15000);
+        return blob;
+      };
       const target = controls.target.clone(), direction = autorotate.direction, settings = { ...imageDialog.animationSettings(), water: presentation.hasWater() };
       if (timeline.views.length) {
         const schedule = timeline.frames(settings.fps); refreshEvery = Math.max(1, Math.round(settings.fps));
