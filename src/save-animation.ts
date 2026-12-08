@@ -14,8 +14,9 @@ export function animationCamera(camera: ViewCamera, target: Vector3, size: Image
   copy.position.copy(target).add(offset); copy.lookAt(target); copy.updateMatrixWorld(); return copy;
 }
 
-export function animationBitrate(size: ImageSize, fps: number, quality: AnimationQuality) {
-  const factor = quality === 'high' ? 1.5 : quality === 'low' ? .5 : 1;
+export function animationBitrate(size: ImageSize, fps: number, quality: AnimationQuality, water = false) {
+  // Rain and flowing water change fine detail all over every frame: two and a half times the bits, or the picture breaks into blocks.
+  const factor = (quality === 'high' ? 1.5 : quality === 'low' ? .5 : 1) * (water ? 2.5 : 1);
   return Math.min(20_000_000 * factor, Math.max(2_000_000 * factor, size.width * size.height * fps * .1 * factor));
 }
 
@@ -27,7 +28,7 @@ export async function encodeAnimation(size: ImageSize, render: (frame: number) =
   if (!Number.isSafeInteger(frameCount) || frameCount <= 0) throw new Error('Invalid animation frame count');
   if (typeof VideoEncoder === 'undefined') throw new Error('MP4 encoding is unavailable in this browser. Open loch.js in a current Chrome or Edge browser.');
   const { Output, Mp4OutputFormat, BufferTarget, CanvasSource, Quality, getFirstEncodableVideoCodec } = await import('mediabunny');
-  const quality = new Quality({ bitrate: animationBitrate(size, fps, settings.quality) });
+  const quality = new Quality({ bitrate: animationBitrate(size, fps, settings.quality, settings.water) });
   const codec = await getFirstEncodableVideoCodec(['avc', 'vp9', 'av1'], { ...size, quality, frameRate: fps });
   signal.throwIfAborted();
   if (!codec) throw new Error(`MP4 encoding at ${size.width} × ${size.height} is unavailable. Try a smaller resolution or a current Chrome/Edge browser.`);

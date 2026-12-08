@@ -3,7 +3,7 @@ import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import * as THREE from 'three';
 import { Presentation, type AnimationEffect } from '../src/presentation';
 import { WaterEffects, flowPath, lineLength, planArea, rainHeight, rainSpeed } from '../src/water-effects';
-import { autoHandles, curveHandles, drape, mirrorHandle, sampleCurve } from '../src/water-curve';
+import { autoHandles, curveHandles, downhill, drape, mirrorHandle, sampleCurve, sampleFlat } from '../src/water-curve';
 
 beforeEach(() => { vi.stubGlobal('DOMParser', DOMParser); vi.stubGlobal('XMLSerializer', XMLSerializer); });
 
@@ -107,7 +107,19 @@ describe('water effects in an animation', () => {
     const under = flowPath(flow, terrain), surface = flowPath({ ...flow, ground: 'surface' }, terrain);
     expect(under[0]).toEqual([0, 0, 400]);
     expect(surface.every(([x, , z]) => Math.abs(z - (300 + x + .15)) < 1e-9)).toBe(true);
-    expect(under.length).toBe(surface.length);
+    // Under the surface the height goes straight from point to point: never above the higher of two points.
+    for (const [x, y, z] of under) expect(z).toBeLessThanOrEqual(400 + 1e-9);
+    expect(under[under.length - 1]).toEqual(flow.points[2]);
+    // As a Bézier curve in 3D the handles lift it too: here above both of its points.
+    const lifted: AnimationEffect = { ...flow, points: [[0, 0, 400], [0, 30, 390]], handles: [[[0, 0, 0], [0, 10, 12]], [[0, -10, 12], [0, 0, 0]]] };
+    expect(Math.max(...flowPath({ ...lifted, heights: 'curve' }).map(point => point[2]))).toBeGreaterThan(400);
+    expect(Math.max(...flowPath(lifted).map(point => point[2]))).toBeCloseTo(400, 9);
+  });
+
+  it('makes the water flow downhill', () => {
+    expect(downhill([[0, 0, 10], [1, 0, 12], [2, 0, 8], [3, 0, 9]])).toEqual([[0, 0, 10], [1, 0, 10], [2, 0, 8], [3, 0, 8]]);
+    const flat = sampleFlat([[0, 0, 10], [10, 0, 0], [20, 10, -5]], autoHandles([[0, 0, 10], [10, 0, 0], [20, 10, -5]]), 1);
+    for (let i = 1; i < flat.length; i++) expect(flat[i][2]).toBeLessThanOrEqual(flat[i - 1][2] + 1e-9);
   });
 
   it('lets drizzle fall slower and finer than rain, at a speed that does not grow with the height', () => {

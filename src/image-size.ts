@@ -1,5 +1,6 @@
 export type AnimationQuality = 'low' | 'medium' | 'high';
-export type AnimationSettings = { fps: number; quality: AnimationQuality };
+/** `water`: the film has rain or flowing water, fine detail moving all over that needs a higher bitrate. */
+export type AnimationSettings = { fps: number; quality: AnimationQuality; water?: boolean };
 export type ImageSize = { width: number; height: number };
 export const MAX_IMAGE_PIXELS = 128 * 1024 * 1024;
 export function validImageSize(size: ImageSize, maxDimension: number) {

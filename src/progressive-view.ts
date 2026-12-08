@@ -13,8 +13,14 @@ export class ProgressiveView {
   private surfaceVisible = false;
   private transparentSurface = false;
 
+  /**
+   * Rain and flowing water: drawn once, when the walls are done (water under the surface before a
+   * transparent surface, the rest over it), never with each batch, which would lay it on many times.
+   */
+  private waterShown: boolean[] = [];
   constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene,
-    private camera: THREE.PerspectiveCamera | THREE.OrthographicCamera, largeScene: LargeScene, private surface?: THREE.Group, exportSize?: THREE.Vector2) {
+    private camera: THREE.PerspectiveCamera | THREE.OrthographicCamera, largeScene: LargeScene, private surface?: THREE.Group, exportSize?: THREE.Vector2,
+    private water?: { under: THREE.Object3D; over: THREE.Object3D }) {
     const size = exportSize ?? renderer.getDrawingBufferSize(new THREE.Vector2());
     // Multisample render targets can discard their color attachment on resolve,
     // so use a persistent single-sample target for accumulation across frames.
@@ -33,16 +39,32 @@ export class ProgressiveView {
     const target = renderer.getRenderTarget(), autoClear = renderer.autoClear;
     // Blended terrain must be composited once after every wall batch.
     if (surface && this.transparentSurface && this.batches.length) surface.visible = false;
+    this.hideWater();
     try {
       renderer.setRenderTarget(this.target);
       renderer.autoClear = true;
       // All large walls/points are hidden here; initialize background, lines,
       // bounding box and depth once, then retain them throughout refinement.
       renderer.render(scene, camera);
+      if (!this.batches.length) this.finishWater(false);
     } finally {
       if (surface) surface.visible = this.surfaceVisible;
+      this.showWater();
       renderer.setRenderTarget(target); renderer.autoClear = autoClear;
     }
+  }
+  private hideWater() { if (!this.water) return; const groups = [this.water.under, this.water.over]; this.waterShown = groups.map(group => group.visible); for (const group of groups) group.visible = false; }
+  private showWater() { if (!this.water) return; [this.water.under, this.water.over].forEach((group, i) => { group.visible = this.waterShown[i] ?? true; }); }
+  /** The water alone into the picture: under the surface first, and over it after the surface (when `surfacePass` draws it). */
+  private finishWater(surfacePass: boolean, drawSurface?: () => void) {
+    const renderer = this.renderer;
+    const alone = (group: THREE.Object3D | undefined, shown: boolean | undefined) => {
+      if (!group || !shown || !group.children.length) return;
+      group.visible = true; renderer.setRenderTarget(this.target); renderer.autoClear = false; renderer.render(group, this.camera); group.visible = false;
+    };
+    alone(this.water?.under, this.waterShown[0]);
+    if (surfacePass) drawSurface?.();
+    alone(this.water?.over, this.waterShown[1]);
   }
 
   get complete() { return this.next >= this.batches.length; }
@@ -57,6 +79,7 @@ export class ProgressiveView {
     const mesh = this.batches[this.next++];
     const renderer = this.renderer, target = renderer.getRenderTarget();
     const autoClear = renderer.autoClear, background = this.scene.background;
+    this.hideWater();
     try {
       if (this.surface) this.surface.visible = false;
       if (mesh && this.frustum.intersectsObject(mesh)) {
@@ -68,15 +91,19 @@ export class ProgressiveView {
         renderer.render(this.scene, this.camera);
       }
       if (mesh) mesh.visible = false;
-      if (this.complete && this.surface && this.surfaceVisible && this.transparentSurface) {
-        this.surface.visible = true;
-        renderer.setRenderTarget(this.target); renderer.autoClear = false; this.scene.background = null;
-        renderer.render(this.scene, this.camera);
+      if (this.complete) {
+        const surfacePass = Boolean(this.surface && this.surfaceVisible && this.transparentSurface);
+        this.finishWater(surfacePass, () => {
+          this.surface!.visible = true;
+          renderer.setRenderTarget(this.target); renderer.autoClear = false; this.scene.background = null;
+          renderer.render(this.scene, this.camera);
+        });
       }
       renderer.setRenderTarget(target);
       renderer.autoClear = true;
       if (present) renderer.render(this.copyScene, this.copyCamera);
     } finally {
+      this.showWater();
       if (mesh) { mesh.visible = false; if (!this.keepGeometry) mesh.geometry.dispose(); }
       if (this.surface) this.surface.visible = this.surfaceVisible;
       this.scene.background = background;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { AnimationEffect, WaterColour } from './presentation';
-import { curveHandles, drape, sampleCurve, type Vec3 } from './water-curve';
+import { curveHandles, drape, sampleCurve, sampleFlat, type Vec3 } from './water-curve';
 
 /**
  * Rain over an area and water flowing along a line, drawn in the model for animations. Every
@@ -52,11 +52,14 @@ function inside(points: readonly (readonly number[])[], x: number, y: number) {
   }
   return result;
 }
-/** The line flowing water follows: its Bézier curve, laid on the terrain when it runs on the surface. */
-export function flowPath(effect: AnimationEffect, heightAt?: HeightAt, step?: number): Vec3[] {
-  const handles = curveHandles(effect.points, effect.handles);
-  const samples = sampleCurve(effect.points, handles, step ?? Math.max(.25, (effect.width ?? 1) / 2));
-  return effect.ground === 'surface' && heightAt ? drape(samples, heightAt) : samples;
+/**
+ * The line flowing water follows: its Bézier curve, laid on the terrain when it runs on the surface;
+ * under it with heights straight from point to point (or, as a Bézier curve in 3D, the handles' too).
+ */
+export function flowPath(effect: Pick<AnimationEffect, 'points' | 'handles' | 'ground' | 'heights' | 'width'>, heightAt?: HeightAt, step?: number): Vec3[] {
+  const handles = curveHandles(effect.points, effect.handles), size = step ?? Math.max(.25, (effect.width ?? 1) / 2);
+  if (effect.ground === 'surface') { const samples = sampleCurve(effect.points, handles, size); return heightAt ? drape(samples, heightAt) : samples; }
+  return effect.heights === 'curve' ? sampleCurve(effect.points, handles, size) : sampleFlat(effect.points, handles, size);
 }
 /** How high the rain starts over an area: from the effect, else from the area's size. */
 export function rainHeight(effect: AnimationEffect) {

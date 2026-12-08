@@ -231,7 +231,7 @@ export function initializePresentation(host: Host) {
     effectDialog.querySelector('#effect-intensity-label')!.textContent = rain ? 'Intensity' : 'Amount of water';
     effectField('intensity').replaceChildren(...(rain ? [0, 1, 2, 3, 4] : [1, 2, 3, 4]).map(level => new Option((rain ? RAIN_NAMES : FLOW_NAMES)[level], String(level))));
     effectField('ground').value = effect.ground ?? 'under';
-    effectField('through').checked = effect.through !== false; syncThrough();
+    effectField('through').checked = effect.through !== false; effectField('heights').value = effect.heights ?? ''; syncThrough();
     for (const name of ['from', 'to']) effectField(name).replaceChildren(...timeline.views.map((view, i) => new Option(view.name, String(i))));
     effectField('name').value = effect.name ?? ''; effectField('intensity').value = String(effect.intensity);
     effectField('height').value = effect.height ? String(effect.height) : ''; effectField('width').value = effect.width ? String(effect.width) : '';
@@ -265,6 +265,7 @@ export function initializePresentation(host: Host) {
       if (effectHandles?.length === effectPoints.length) effect.handles = effectHandles;
       effect.ground = effectField('ground').value === 'surface' ? 'surface' : 'under';
       if (effect.ground === 'under' && !effectField('through').checked) effect.through = false;
+      if (effect.ground === 'under' && effectField('heights').value === 'curve') effect.heights = 'curve';
       const colour = effectField('colour').value as WaterColour;
       if (colour !== 'blue' && WATER_COLOURS.includes(colour)) effect.colour = colour;
     }
@@ -272,7 +273,7 @@ export function initializePresentation(host: Host) {
   }
   const updateEffectDraft = () => { if (effectDialog?.open) effectDraft = effectFromForm(); syncThrough(); };
   /** Shown through the surface: only for a flow under it. */
-  function syncThrough() { effectDialog?.querySelector<HTMLElement>('.effect-through')?.toggleAttribute('hidden', effectField('ground').value !== 'under'); }
+  function syncThrough() { effectDialog?.querySelectorAll<HTMLElement>('.effect-through').forEach(element => element.toggleAttribute('hidden', effectField('ground').value !== 'under')); }
   effectDialog?.addEventListener('input', updateEffectDraft);
   effectDialog?.addEventListener('change', updateEffectDraft);
   effectDialog?.addEventListener('close', () => { if (!effectDrawing) effectDraft = undefined; });
@@ -460,6 +461,8 @@ export function initializePresentation(host: Host) {
     /** Rebuild the timeline (after a speed change), keeping the selected view. */
     rebuild() { player.stop(); rebuild(); },
     labelsAt, effectsAt,
+    /** The animation has rain or flowing water. */
+    hasWater: () => document.effects().length > 0,
     /** The water's clock while not playing: the wall clock, or the moment the water was stopped. */
     waterClock: (now: number) => waterStopped ?? now,
     /** The film's caption (empty: the model's name). */

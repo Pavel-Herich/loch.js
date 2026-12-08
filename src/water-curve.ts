@@ -59,3 +59,28 @@ export function sampleCurve(points: readonly Vec3[], handles: Handles, step = 1)
 export function drape(samples: readonly Vec3[], heightAt: (east: number, north: number) => number | undefined, lift = .15): Vec3[] {
   return samples.map(([x, y, z]) => { const ground = heightAt(x, y); return [x, y, ground === undefined ? z : ground + lift]; });
 }
+
+/**
+ * The curve with its heights from the points alone: in plan it follows the Bézier curve, its height
+ * goes straight from each point's height to the next one's along the way (the handles do not lift
+ * it, so it never rises between two points that fall).
+ */
+export function sampleFlat(points: readonly Vec3[], handles: Handles, step = 1): Vec3[] {
+  if (points.length < 2) return points.map(point => [...point] as Vec3);
+  const level = handles.map(([before, after]) => [[before[0], before[1], 0], [after[0], after[1], 0]] as [Vec3, Vec3]);
+  const result: Vec3[] = [[...points[0]] as Vec3];
+  for (let i = 1; i < points.length; i++) {
+    const segment = sampleCurve([points[i - 1], points[i]], [level[i - 1], level[i]], step);
+    const along = [0];
+    for (let k = 1; k < segment.length; k++) along.push(along[k - 1] + Math.hypot(segment[k][0] - segment[k - 1][0], segment[k][1] - segment[k - 1][1]));
+    const total = along[along.length - 1] || 1, from = points[i - 1][2], to = points[i][2];
+    for (let k = 1; k < segment.length; k++) result.push([segment[k][0], segment[k][1], from + (to - from) * along[k] / total]);
+  }
+  return result;
+}
+
+/** The points' heights made to fall (or stay level) from the first point on: water flows downhill. */
+export function downhill(points: readonly Vec3[]): Vec3[] {
+  let lowest = Infinity;
+  return points.map(([x, y, z]) => { lowest = Math.min(lowest, z); return [x, y, lowest]; });
+}

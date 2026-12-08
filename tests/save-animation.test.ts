@@ -65,6 +65,7 @@ describe('360-degree MP4 animation', () => {
     const low = animationBitrate(size, 30, 'low'), medium = animationBitrate(size, 30, 'medium'), high = animationBitrate(size, 30, 'high');
     expect(low).toBeLessThan(medium); expect(medium).toBeLessThan(high);
     expect(animationBitrate(size, 60, 'high')).toBeGreaterThan(high);
+    expect(animationBitrate(size, 30, 'high', true)).toBeCloseTo(high * 2.5, 0);
   });
   it('encodes the presentation frame count instead of a fixed 15-second turn', async () => {
     const render = vi.fn(async (_index: number) => ({ width: 2, height: 2 } as HTMLCanvasElement)), progress = vi.fn();
