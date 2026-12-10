@@ -1,5 +1,14 @@
 import { LABEL_ICONS, Presentation, WATER_COLOURS, type AnimationEffect, type AnimationLabel, type LabelIcon, type LxaCamera, type WaterColour } from './presentation';
 import { flowPath, lineLength, planArea, type ShownEffect } from './water-effects';
+
+/** A used button lights up for a moment (also after a tap, where :active hardly shows). */
+export function flashButton(target: Element | null) {
+  const button = target?.closest?.('button');
+  if (!button || button.disabled) return;
+  button.classList.remove('used'); void button.offsetWidth; button.classList.add('used');
+  setTimeout(() => button.classList.remove('used'), 350);
+}
+const effectDialogElement = () => globalThis.document.querySelector<HTMLDialogElement>('#effect-dialog');
 import type { PositionLabel } from './station-labels';
 import { PresentationTimeline, type PresentationPose } from './presentation-timeline';
 import { PresentationPlayer } from './presentation-player';
@@ -189,6 +198,8 @@ export function initializePresentation(host: Host) {
       alpha: timeline.labelAlpha(label, time), key: String(index), hide: label.hide !== false })).filter(label => label.alpha > 0);
   }
 
+  // Every button of the animation lights up briefly when used, so a press is seen to have worked.
+  for (const element of [panel, edit, labelDialog, effectDialogElement()]) element?.addEventListener('click', event => flashButton(event.target as Element));
   // Water: rain over an area and water flowing along a line, shown between two views like labels.
   const effectList = globalThis.document.querySelector<HTMLSelectElement>('#presentation-effects');
   const effectDialog = globalThis.document.querySelector<HTMLDialogElement>('#effect-dialog');

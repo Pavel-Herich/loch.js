@@ -31,6 +31,18 @@ describe('bounded, non-overlapping station labels', () => {
     expect(context.fillText).not.toHaveBeenCalled();
   });
 
+  it('keeps the name shown last time when two overlap, so a moving view does not swap them', () => {
+    const near = station('near', 0), next = station('next', 0);
+    const { labels, context } = setup([near, next]);
+    const camera = new PerspectiveCamera(45, 4 / 3, .1, 100);
+    labels.draw(camera, 800, 600, new Vector3(), 'number', () => true);
+    expect(context.fillText.mock.calls.map(call => call[0])).toEqual(['near']);
+    // The list order turns round (as when the view changes): the name already shown stays.
+    labels.setStations([next, near]); context.fillText.mockClear();
+    labels.draw(camera, 800, 600, new Vector3(), 'number', () => true);
+    expect(context.fillText.mock.calls.map(call => call[0])).toEqual(['near']);
+  });
+
   it('rejects labels whose full measured width overlaps an earlier label', () => {
     const { labels, context } = setup([station('A'.repeat(30), -1), station('B', 0)]);
     labels.draw(new PerspectiveCamera(45, 4 / 3, .1, 100), 800, 600, new Vector3(), 'number', () => true);

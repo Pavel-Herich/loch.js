@@ -600,3 +600,8 @@ body.computer .path-bar{bottom:calc(112px + env(safe-area-inset-bottom,0px))}
 .path-bar label span{padding:0}
 .path-bar input{width:6.5em;padding:.35rem .4rem;border:1px solid #678599;border-radius:6px;background:#09131c;color:inherit;font:inherit;font-size:16px}
 .path-bar button.on{background:#2a6f9b;border-color:#f2c94c}
+/* Animation buttons answer a press: they sink while held and light up briefly once used. */
+#presentation-panel button,#presentation-edit-dialog button,#label-dialog button,#effect-dialog button,.path-bar button{transition:transform .08s ease-out,background-color .2s,box-shadow .2s}
+#presentation-panel button:active:not(:disabled),#presentation-edit-dialog button:active:not(:disabled),#label-dialog button:active:not(:disabled),#effect-dialog button:active:not(:disabled),.path-bar button:active:not(:disabled){transform:scale(.93)}
+button.used{background-color:#2f6f96!important;box-shadow:0 0 0 2px #8ed9ff,0 0 12px #8ed9ff99!important;transition:none}
+@media (prefers-reduced-motion:reduce){#presentation-panel button,#presentation-edit-dialog button,#label-dialog button,#effect-dialog button,.path-bar button{transition:none}#presentation-panel button:active,#presentation-edit-dialog button:active{transform:none}}

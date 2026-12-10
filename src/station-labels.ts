@@ -17,7 +17,9 @@ export type PositionLabel = { name: string; position: [number, number, number]; 
   /** An animation label's identity (for fading behind terrain) and whether terrain hides it. */
   key?: string; hide?: boolean;
   /** An animation label's heading and the card's shift (px right, up). */
-  title?: string; offset?: [number, number] };
+  title?: string; offset?: [number, number];
+  /** How far it has appeared in the animation (its opacity also falls behind a hill). */
+  appear?: number };
 const markerScale = (marker: StationMarker) => marker === 'fixed' ? 1 / 3 : .7;
 
 /** Smallest symbol size (entrances, field objects, SHP points), as a fraction of full size. */
@@ -119,6 +121,8 @@ export class StationLabels {
   private commented: Station[] = [];
   private ordinary: Station[] = [];
   private occupancy = new LabelOccupancy();
+  /** Names drawn last time: they keep their place first, so moving views do not swap overlapping names from frame to frame. */
+  private shown = new Set<Station>();
   private matrix = new Matrix4();
   constructor(private canvas?: HTMLCanvasElement) {}
 
@@ -160,7 +164,7 @@ export class StationLabels {
     // Animation labels first, so nothing hides them.
     for (const label of additional) {
       if (!label.icon || !(label.alpha ?? 1) || !project(label)) continue;
-      const box = drawLabelCard(context, label.name, label.icon, screenX, screenY, width, height, label.alpha ?? 1, whiteBackground, { title: label.title, offset: label.offset });
+      const box = drawLabelCard(context, label.name, label.icon, screenX, screenY, width, height, label.alpha ?? 1, whiteBackground, { title: label.title, offset: label.offset, appear: label.appear });
       const x = Math.max(0, box.left), top = Math.max(0, box.top);
       this.occupancy.reserve(x, top, Math.min(width, box.right) - x, Math.min(height, box.bottom) - top);
     }
@@ -207,18 +211,23 @@ export class StationLabels {
       const labelWidth = Math.max(10, textWidth + 5);
       if (left + labelWidth > width || this.occupancy.overlaps(left, top, labelWidth, HEIGHT)) return;
       this.occupancy.reserve(left, top, labelWidth, HEIGHT);
+      if (station) drawn.add(station);
       context.fillStyle = whiteBackground ? '#162531' : '#ffffff';
       const textX = left + (symbol ? 0 : 2);
       context.strokeText(text, textX, top + HEIGHT / 2); context.fillText(text, textX, top + HEIGHT / 2);
     };
+    const drawn = new Set<Station>(), last = this.shown;
     for (const label of additional) if (!label.icon) draw(label);
-    if (mode === 'none') return;
-    for (const station of this.commented) draw(station);
+    if (mode === 'none') { this.shown = drawn; return; }
+    // Names shown last time first, then the others where room is left.
+    const steady = (stations: Station[]) => { if (last.size) for (const station of stations) if (last.has(station)) draw(station); for (const station of stations) if (!last.has(station)) draw(station); };
+    steady(this.commented);
     // Ordinary stations have no comment text, so a fixed comments mode can skip them.
-    if (mode !== 'comments') for (const station of this.ordinary) draw(station);
+    if (mode !== 'comments') steady(this.ordinary);
+    this.shown = drawn;
   }
   clear() {
-    this.commented = []; this.ordinary = [];
+    this.commented = []; this.ordinary = []; this.shown.clear();
     if (this.canvas) { this.canvas.hidden = true; this.canvas.width = 0; this.canvas.height = 0; }
   }
 }

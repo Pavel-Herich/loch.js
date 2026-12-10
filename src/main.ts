@@ -59,7 +59,7 @@ import { canvasJpeg, canvasPng, composeImage, initializeSaveFile, type ImageOver
 import { initializeImageSizeDialog } from './image-size';
 import { imageCamera, renderImage } from './render-image';
 import { applyImageBackground, setAnnotationContrast } from './image-print-theme';
-import { initializePresentation } from './presentation-ui';
+import { flashButton, initializePresentation } from './presentation-ui';
 import { capturePresentationCamera, presentationCamera, type PresentationPose } from './presentation-timeline';
 import { applySceneSettings, blendSceneSettings, registerSceneControl, snapshotPresentationControls } from './presentation-scene';
 import { WaterEffects, flowPath } from './water-effects';
@@ -3299,7 +3299,7 @@ function behindTerrain(labels: PositionLabel[]) {
     seen = seen < target ? Math.min(target, seen + step / .3) : Math.max(target, seen - step / .3);
     labelSeen.set(label.key, seen);
     if (seen !== target) fading = true;
-    return { ...label, alpha: (label.alpha ?? 1) * seen };
+    return { ...label, alpha: (label.alpha ?? 1) * seen, appear: label.alpha ?? 1 };
   }).filter(label => (label.alpha ?? 1) > 0);
   if (fading && filmSeconds === undefined) requestAnimationFrame(() => invalidateView());
   return shown;
@@ -3406,6 +3406,7 @@ let pathPick: {
   resolve(result?: { points: Vec3[]; handles?: Handles; ground?: 'surface' | 'under' }): void;
 } | undefined;
 const pathBar = document.querySelector<HTMLElement>('#path-bar')!;
+pathBar.addEventListener('click', event => flashButton(event.target as Element));
 const pathPreview = new THREE.Group(); pathPreview.renderOrder = 20; scene.add(pathPreview);
 const pathHint = (kind: 'rain' | 'flow') => kind === 'rain'
   ? 'Click the corners of the rain area; drag a corner to move it · Done or Enter finishes · Esc cancels'

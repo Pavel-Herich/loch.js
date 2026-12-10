@@ -85,7 +85,9 @@ export type CardContent = {
   /** A bold heading above the text (optional). */
   title?: string;
   /** Where the card sits relative to its default place above the anchor, in CSS px (right, up). */
-  offset?: [number, number] };
+  offset?: [number, number];
+  /** How far the label has appeared in the animation (0–1): it rises into place with this alone, not when a hill hides it. */
+  appear?: number };
 
 /**
  * Draws one label anchored at x, y (CSS px) on a view of `width` × `height`; returns the box it
@@ -116,7 +118,7 @@ export function drawLabelCard(context: CanvasRenderingContext2D, name: string, i
   const [dx, dy] = content.offset ?? [0, 0];
   const moved = Boolean(dx || dy);
   // Above the place; below it where the top of the view leaves no room (unless moved by hand). Rising into place as it fades in.
-  const rise = (1 - Math.max(0, Math.min(1, alpha))) * 8;
+  const rise = (1 - Math.max(0, Math.min(1, content.appear ?? alpha))) * 8;
   let top = y - ANCHOR - LEADER - cardHeight + rise - dy;
   const below = !moved && top < MARGIN;
   if (below) top = y + ANCHOR + LEADER - rise;
