@@ -63,6 +63,7 @@ import { flashButton, initializePresentation } from './presentation-ui';
 import { capturePresentationCamera, presentationCamera, type PresentationPose } from './presentation-timeline';
 import { applySceneSettings, blendSceneSettings, registerSceneControl, snapshotPresentationControls } from './presentation-scene';
 import { WaterEffects, flowPath } from './water-effects';
+import { speedValue } from './speed';
 import { WaterComposite } from './water-composite';
 import { curveHandles, downhill, mirrorHandle, type Handles, type Vec3 } from './water-curve';
 import { PresentationGuides } from './presentation-guides';
@@ -3617,12 +3618,12 @@ canvas.addEventListener('pointerup', endPathDrag, { capture: true });
 canvas.addEventListener('pointercancel', endPathDrag, { capture: true });
 // One speed for the autorotation (15 s a turn at 1×) and for animations played or exported.
 const SPEED_KEY = 'loch.js.speed';
-const speedControls = Array.from(document.querySelectorAll<HTMLSelectElement>('#animation-speed, #presentation-speed'));
+const speedControls = Array.from(document.querySelectorAll<HTMLInputElement>('#animation-speed, #presentation-speed'));
 let speed = 1;
-try { const kept = Number(localStorage.getItem(SPEED_KEY)); if (speedControls[0] && Array.from(speedControls[0].options).some(option => Number(option.value) === kept)) speed = kept; } catch { /* 1×. */ }
+try { const kept = speedValue(localStorage.getItem(SPEED_KEY) ?? ''); if (kept !== undefined) speed = kept; } catch { /* 1×. */ }
 function setSpeed(value: number) {
-  speed = value > 0 ? value : 1;
-  for (const control of speedControls) control.value = String(speed);
+  speed = speedValue(String(value)) ?? 1;
+  for (const control of speedControls) control.value = speed.toFixed(1);
   autorotate.period = AUTOROTATE_PERIOD_SECONDS / speed;
   try { localStorage.setItem(SPEED_KEY, String(speed)); } catch { /* For this session. */ }
 }
@@ -3676,7 +3677,16 @@ document.querySelector('#menus')!.addEventListener('change', event => {
 document.querySelector('#menus')!.addEventListener('click', event => {
   if ((event.target as HTMLElement).closest('[data-view]')) presentation.player.stop();
 });
-for (const control of speedControls) control.addEventListener('change', () => { setSpeed(Number(control.value)); presentation.rebuild(); });
+// Typed (a comma or a point) and applied on Enter or leaving the field; ↑ ↓ step by a tenth. Anything else puts the speed back.
+for (const control of speedControls) {
+  const apply = (value: number | undefined) => { if (value !== undefined && value !== speed) { setSpeed(value); presentation.rebuild(); } else control.value = speed.toFixed(1); };
+  control.addEventListener('change', () => apply(speedValue(control.value)));
+  control.addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); apply(speedValue(control.value)); control.select(); }
+    else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); apply(speedValue(String(speed + (event.key === 'ArrowUp' ? .1 : -.1)))); control.select(); }
+  });
+  control.addEventListener('focus', () => control.select());
+}
 async function openAnimation(file: File) {
   try {
     const xml = await readPresentationXml(file);
