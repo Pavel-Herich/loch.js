@@ -1,7 +1,7 @@
 import { Vector3 } from 'three';
 import type { ViewCamera } from './camera';
 import { AUTOROTATE_PERIOD_SECONDS } from './autorotate';
-import { imageCamera } from './render-image';
+import { imageCamera, nextTask } from './render-image';
 import type { AnimationQuality, AnimationSettings, ImageSize } from './image-size';
 
 export const ANIMATION_FPS = 30;
@@ -29,7 +29,9 @@ export function waterQuantizer(codec: string, quality: AnimationQuality) {
   return codec === 'avc' ? [20, 24, 28][level] : [28, 34, 40][level];
 }
 
-export async function encodeAnimation(size: ImageSize, render: (frame: number) => Promise<HTMLCanvasElement>,
+/** A frame drawn, its picture completed a little later (indicators). */
+export type PendingFrame = { image: Promise<HTMLCanvasElement> };
+export async function encodeAnimation(size: ImageSize, render: (frame: number) => Promise<HTMLCanvasElement | PendingFrame>,
   signal: AbortSignal, progress: (completed: number, total: number) => void, settings: AnimationSettings = { fps: ANIMATION_FPS, quality: 'high' }, frames?: number): Promise<Blob> {
   signal.throwIfAborted();
   const { fps } = settings, frameCount = frames ?? AUTOROTATE_PERIOD_SECONDS * fps;
@@ -52,22 +54,37 @@ export async function encodeAnimation(size: ImageSize, render: (frame: number) =
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Could not create animation canvas');
   const target = new BufferTarget(), output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+  let release = () => { /* Nothing drawn yet. */ };
   const source = new CanvasSource(canvas, { codec, quality, keyFrameInterval: 2 });
   output.addVideoTrack(source, { frameRate: fps });
   try {
     await output.start();
     progress(0, frameCount);
-    for (let frame = 0; frame < frameCount; frame++) {
-      signal.throwIfAborted();
-      const image = await render(frame);
+    // Frames drawn but not yet encoded, released when the film stops early.
+    const open = new Set<Promise<HTMLCanvasElement>>();
+    release = () => { for (const pending of open) void pending.then(image => { image.width = 0; image.height = 0; }, () => undefined); open.clear(); };
+    const add = async (pending: Promise<HTMLCanvasElement>, frame: number) => {
+      open.delete(pending);
+      const image = await pending;
       try {
         signal.throwIfAborted();
         context.drawImage(image, 0, 0);
         await source.add(frame / fps, 1 / fps);
       } finally { image.width = 0; image.height = 0; }
       progress(frame + 1, frameCount);
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    };
+    // Each frame is drawn while the one before it is completed (its indicators) and encoded.
+    let previous: { image: Promise<HTMLCanvasElement>; frame: number } | undefined;
+    for (let frame = 0; frame < frameCount; frame++) {
+      signal.throwIfAborted();
+      const drawn = await render(frame);
+      const image = typeof (drawn as PendingFrame).image?.then === 'function' ? (drawn as PendingFrame).image : Promise.resolve(drawn as HTMLCanvasElement);
+      image.catch(() => undefined); open.add(image);
+      if (previous) await add(previous.image, previous.frame);
+      previous = { image, frame };
+      await nextTask();
     }
+    if (previous) await add(previous.image, previous.frame);
     signal.throwIfAborted(); source.close(); await output.finalize(); signal.throwIfAborted();
     if (!target.buffer) throw new Error('MP4 encoding produced no data');
     // What the film was encoded with, and the bitrate it got (an encoder that ignores the one asked shows here).
@@ -75,6 +92,7 @@ export async function encodeAnimation(size: ImageSize, render: (frame: number) =
     lastFilmEncoding = `${{ avc: 'H.264', vp9: 'VP9', av1: 'AV1' }[codec as string] ?? codec}, ${quantizer ? `constant quality ${waterQuantizer(codec, settings.quality)}` : `${settings.water ? 'constant ' : ''}${(bitrate / 1e6).toFixed(0)} Mb/s asked`}, ${(actual / 1e6).toFixed(1)} Mb/s in the file`;
     return new Blob([target.buffer], { type: 'video/mp4' });
   } finally {
+    release();
     if (output.state !== 'finalized' && output.state !== 'canceled') await output.cancel();
     canvas.width = 0; canvas.height = 0;
   }

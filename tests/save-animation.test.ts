@@ -87,7 +87,8 @@ describe('360-degree MP4 animation', () => {
       if (index === 2) controller.abort(); return frame;
     });
     await expect(encodeAnimation({ width: 2, height: 2 }, render, controller.signal, vi.fn())).rejects.toMatchObject({ name: 'AbortError' });
-    expect(render).toHaveBeenCalledTimes(3); expect(encoder.add).toHaveBeenCalledTimes(2);
+    // Frame 1 is completed while frame 2 is drawn, so only frame 0 reached the encoder.
+    expect(render).toHaveBeenCalledTimes(3); expect(encoder.add).toHaveBeenCalledTimes(1);
     expect(frames.every(frame => frame.width === 0 && frame.height === 0)).toBe(true);
     expect(encoder.cancel).toHaveBeenCalledTimes(1); expect(encoder.finalize).not.toHaveBeenCalled();
   });

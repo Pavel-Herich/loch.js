@@ -55,7 +55,7 @@ import { initializeLayout } from './layout';
 import { degrees, metres, segment, signedMetres, type MeasurePoint, type Segment } from './measure';
 import { drawMeasure } from './measure-draw';
 import { modelFileFormat, parseModelFile } from './model-file';
-import { canvasJpeg, canvasPng, composeImage, initializeSaveFile, type ImageOverlay } from './save-image';
+import { canvasJpeg, canvasPng, composeImage, composeImageLater, initializeSaveFile, type ImageOverlay } from './save-image';
 import { initializeImageSizeDialog } from './image-size';
 import { imageCamera, renderImage } from './render-image';
 import { applyImageBackground, setAnnotationContrast } from './image-print-theme';
@@ -3808,6 +3808,11 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
   const scale = imageDialog.overlayScale() * size.height / canvas.clientHeight;
   const overlaySize = { width: size.width / scale, height: size.height / scale };
   exportRendering = true; autorotate.resetTime(); presentation.player.resetTime();
+  // Frames up to 4K are drawn straight on the view's canvas at their own size and copied on the
+  // graphics card, nothing read back to the page (the canvas shows them squeezed meanwhile).
+  const viewRatio = renderer.getPixelRatio(), gl = renderer.getContext(), largest = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
+  const onCanvas = size.width * size.height <= 3840 * 2160 * 1.15 && size.width <= largest[0] && size.height <= largest[1];
+  if (onCanvas) { renderer.setPixelRatio(1); renderer.setSize(size.width, size.height, false); }
   // The animation's cameras and path are for editing: never in an image or a film.
   const guidesVisible = presentationGuides.group.visible; presentationGuides.group.visible = false;
   const originalTarget = controls.target.clone(), timeline = presentation.timeline();
@@ -3823,7 +3828,8 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
   };
   // A film's map layers load for its camera about once a second of film (and at each view).
   let filmFrames = 0, refreshEvery = 1;
-  const frame = async (view: ViewCamera, target = originalTarget, sceneIndex = -1, nextIndex = sceneIndex, blend = 0) => {
+  /** A frame drawn now; its indicators come in `image` a little later (a film draws its next frame meanwhile). */
+  const filmFrame = async (view: ViewCamera, target = originalTarget, sceneIndex = -1, nextIndex = sceneIndex, blend = 0): Promise<{ image: Promise<HTMLCanvasElement> }> => {
     signal.throwIfAborted();
     const changed = timeline.sceneChanges && sceneIndex >= 0 && sceneIndex !== exportScene;
     if (changed) { applySceneSettings(timeline.views[sceneIndex].scene); exportScene = sceneIndex; }
@@ -3846,11 +3852,11 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
       main.style.cssText += `;position:absolute;left:0;top:0;width:${overlaySize.width}px;height:${overlaySize.height}px;flex:none;`;
       document.body.classList.toggle('image-white-background', white);
       setOverlayRatio(scale); drawOverlays(scale, white);
-      const composite = composeImage(rendered, [layerCanvas, candidateCanvas, stationLabelCanvas, measureCanvas], exportOverlays(overlaySize, white), overlaySize);
-      restoreLayout();
-      return await composite;
+      const composite = composeImageLater(rendered, [layerCanvas, candidateCanvas, stationLabelCanvas, measureCanvas], exportOverlays(overlaySize, white), overlaySize);
+      return composite;
     } finally { rendered.width = 0; rendered.height = 0; restoreLayout(); }
   };
+  const frame = async (...args: Parameters<typeof filmFrame>) => (await filmFrame(...args)).image;
   try {
     restoreBackground = applyImageBackground(scene, lines, centreline.options.color === 'default', white);
     if (imageDialog.animation()) {
@@ -3867,13 +3873,13 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
         const schedule = timeline.frames(settings.fps); refreshEvery = Math.max(1, Math.round(settings.fps));
         return await encodeAnimation(size, index => {
           const pose = timeline.sample(filmSeconds = schedule.time(index));
-          return frame(presentationCamera(pose, worldOrigin, size.width / size.height, originalCamera), new THREE.Vector3(...pose.center).sub(worldOrigin), pose.sceneIndex, pose.nextIndex, pose.blend);
+          return filmFrame(presentationCamera(pose, worldOrigin, size.width / size.height, originalCamera), new THREE.Vector3(...pose.center).sub(worldOrigin), pose.sceneIndex, pose.nextIndex, pose.blend);
         }, signal, imageDialog.progress, settings, schedule.count);
       }
       // No views: one turn round the rotation centre in the autorotation's direction.
       const period = autorotate.period;
       refreshEvery = Math.max(1, Math.round(settings.fps));
-      return await encodeAnimation(size, index => frame(animationCamera(originalCamera, target, size, index, direction, settings.fps, period)), signal, imageDialog.progress, settings, Math.max(1, Math.round(period * settings.fps)));
+      return await encodeAnimation(size, index => filmFrame(animationCamera(originalCamera, target, size, index, direction, settings.fps, period)), signal, imageDialog.progress, settings, Math.max(1, Math.round(period * settings.fps)));
     }
     const image = await frame(imageCamera(originalCamera, size));
     try { return await (imageDialog.format() === 'jpg' ? canvasJpeg(image) : canvasPng(image)); } finally { image.width = 0; image.height = 0; }
@@ -3882,6 +3888,7 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
     if (imageDialog.animation()) for (const mesh of largeScene?.geometryBatches() ?? []) mesh.geometry.dispose();
     restoreScene(); restoreBackground?.(); restoreLayout(); wakeLock.dispose(); presentation.resetScene();
     camera = originalCamera; lighting.updateCamera(); exportRendering = false; autorotate.resetTime(); presentation.player.resetTime(); invalidateView();
+    if (onCanvas) { renderer.setPixelRatio(viewRatio); resize(); }
   }
 }, () => plainFileName((imageDialog.animation() && presentation.caption()) || plainTitle() || modelKey.split('|')[0] || 'loch'), error => {
   menus.expand();

@@ -55,4 +55,24 @@ describe('image size and independent rendering', () => {
       expect(current).toBe(previous); expect(renderer.autoClear).toBe(false); expect(group.children.map(child => child.visible)).toEqual(visibility);
     });
   });
+  it('draws straight on a view canvas of the image size and copies it, nothing read back', async () => {
+    let current: THREE.WebGLRenderTarget | null = null;
+    const drawn: unknown[] = [];
+    const context = { drawImage: (...args: unknown[]) => { drawn.push(args); } };
+    const canvas = { width: 0, height: 0, getContext: () => context };
+    vi.stubGlobal('document', { createElement: () => canvas });
+    const view = { width: 4, height: 2 };
+    const renderer = { autoClear: false, outputColorSpace: THREE.SRGBColorSpace, capabilities: { maxSamples: 4 }, domElement: view,
+      getContext: () => ({ drawingBufferWidth: 4, drawingBufferHeight: 2 }),
+      getRenderTarget: () => current, setRenderTarget: (target: THREE.WebGLRenderTarget | null) => { current = target; },
+      render: vi.fn(), readRenderTargetPixels: vi.fn() };
+    const result = await renderImage(renderer as unknown as THREE.WebGLRenderer, new THREE.Scene(), new THREE.PerspectiveCamera(), { width: 4, height: 2 });
+    expect(result).toBe(canvas); expect([canvas.width, canvas.height]).toEqual([4, 2]);
+    expect(renderer.render).toHaveBeenCalledOnce(); expect(renderer.readRenderTargetPixels).not.toHaveBeenCalled();
+    expect(drawn).toEqual([[view, 0, 0, 4, 2, 0, 0, 4, 2]]);
+    // Another size than the canvas: read back as before.
+    renderer.getContext = () => ({ drawingBufferWidth: 8, drawingBufferHeight: 2 });
+    await renderImage(renderer as unknown as THREE.WebGLRenderer, new THREE.Scene(), new THREE.PerspectiveCamera(), { width: 4, height: 2 }).catch(() => undefined);
+    expect(renderer.readRenderTargetPixels).toHaveBeenCalled();
+  });
 });

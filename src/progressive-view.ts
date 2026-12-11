@@ -18,6 +18,12 @@ export class ProgressiveView {
    * transparent surface, the rest over it), never with each batch, which would lay it on many times.
    */
   private waterShown: boolean[] = [];
+  /**
+   * The rest of the scene (centreline, symbols, box…) is not drawn again with each wall batch: the
+   * first pass leaves it in colour and depth, and it is drawn once more over the last batch, as it
+   * ended up on top before. Only the lights stay for the batches.
+   */
+  private others: THREE.Object3D[] = [];
   constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene,
     private camera: THREE.PerspectiveCamera | THREE.OrthographicCamera, largeScene: LargeScene, private surface?: THREE.Group, exportSize?: THREE.Vector2,
     private water?: { under: THREE.Object3D; over: THREE.Object3D }) {
@@ -32,6 +38,13 @@ export class ProgressiveView {
     }));
     this.copyScene.add(this.copyMesh);
     this.batches = largeScene.refinementBatches(camera);
+    const holders = new Set<THREE.Object3D>();
+    for (const batch of this.batches) { let node: THREE.Object3D | null = batch; while (node && node.parent !== scene) node = node.parent; if (node) holders.add(node); }
+    this.others = scene.children.filter(child => {
+      if (holders.has(child)) return false;
+      let light = false; child.traverse(object => { if ((object as THREE.Light).isLight) light = true; });
+      return !light;
+    });
     camera.updateMatrixWorld();
     this.frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     this.surfaceVisible = surface?.visible ?? false;
@@ -82,12 +95,20 @@ export class ProgressiveView {
     this.hideWater();
     try {
       if (this.surface) this.surface.visible = false;
+      const last = this.next >= this.batches.length;
       if (mesh && this.frustum.intersectsObject(mesh)) {
         mesh.visible = true;
         renderer.setRenderTarget(this.target);
         renderer.autoClear = false;
         // A Color background forces a clear even when autoClear is false.
         this.scene.background = null;
+        const shown = this.others.map(object => object.visible);
+        if (!last) for (const object of this.others) object.visible = false;
+        try { renderer.render(this.scene, this.camera); }
+        finally { this.others.forEach((object, i) => { object.visible = shown[i]; }); }
+      } else if (last) {
+        // The last batch is out of view: the rest of the scene over the finished walls all the same.
+        renderer.setRenderTarget(this.target); renderer.autoClear = false; this.scene.background = null;
         renderer.render(this.scene, this.camera);
       }
       if (mesh) mesh.visible = false;
