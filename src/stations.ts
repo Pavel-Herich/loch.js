@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { StationLabels, type StationMarker, type PositionLabel } from './station-labels';
+import { fadeMaterial } from './scene-fade';
+import type { CentrelineFades } from './centreline';
 import { STATION_SURFACE, STATION_ENTRANCE, STATION_FIXED, STATION_CONTINUATION, temporaryStation, type Station, type StationLabel } from './lox-stations';
 
 export type StationOptions = { stations: boolean; entrance: boolean; fixed: boolean; continuation: boolean; label: StationLabel; entranceLabel: StationLabel; surface: boolean; underground: boolean; splay: boolean };
@@ -55,19 +57,41 @@ export class StationScene {
     this.setOptions(this.options);
   }
 
+  private fades: CentrelineFades = {};
+  /** Parts fading between animation views: shown while they fade, see-through as far as they have faded. */
+  setFades(fades: CentrelineFades) {
+    this.fades = { ...fades };
+    const group = fades.group ?? 1;
+    const marker = (symbol: StationMarker) => group * (symbol === 'entrance' ? fades.entrance ?? 1 : symbol === 'fixed' ? fades.fixed ?? 1 : 1);
+    this.labels.fade = Object.keys(fades).length ? {
+      marker,
+      name: (station, symbol) => (symbol ? marker(symbol) : group * (fades.stations ?? 1) * (station.flags & (STATION_SURFACE | STATION_ENTRANCE | STATION_FIXED) ? 1 : fades.underground ?? 1)) * (fades.labels ?? 1),
+    } : undefined;
+  }
+  /** The options with every fading part shown (and the label mode of the view it fades to or from). */
+  private shown(): StationOptions {
+    const fades = this.fades, options = this.options;
+    return { ...options, stations: options.stations || fades.stations !== undefined, entrance: options.entrance || fades.entrance !== undefined,
+      fixed: options.fixed || fades.fixed !== undefined, underground: options.underground || fades.underground !== undefined,
+      label: fades.labels !== undefined && fades.labelMode && fades.labelMode !== 'none' ? fades.labelMode : options.label };
+  }
   setOptions(options: StationOptions) {
     this.options = { ...options };
-    for (const entry of this.entries) entry.points.visible = options.stations
-      && (entry.independent || options.underground);
-    this.labels.setVisible(this.group.visible && overlayVisible(options));
+    const fades = this.fades, fading = Object.keys(fades).length > 0;
+    for (const entry of this.entries) {
+      if (!fading) { entry.points.visible = options.stations && (entry.independent || options.underground); fadeMaterial(entry.points.material, undefined); continue; }
+      const amount = (fades.stations ?? (options.stations ? 1 : 0)) * (entry.independent ? 1 : fades.underground ?? (options.underground ? 1 : 0)) * (fades.group ?? 1);
+      entry.points.visible = amount > 0; fadeMaterial(entry.points.material, amount > 0 ? amount : undefined);
+    }
+    this.labels.setVisible(this.group.visible && overlayVisible(this.shown()));
   }
 
   /** Also draws extra named points (animation cameras) when given, and at an export's pixel ratio and background. */
   updateLabels(camera: THREE.Camera, width: number, height: number, pixelRatio?: number, whiteBackground = false, additional: readonly PositionLabel[] = [], origin?: THREE.Vector3) {
-    const visible = this.group.visible && overlayVisible(this.options);
+    const options = this.shown(), visible = this.group.visible && overlayVisible(options);
     this.labels.setVisible(visible || additional.length > 0);
-    if (visible || additional.length) this.labels.draw(camera, width, height, visible ? this.origin : origin ?? this.origin, visible ? station => stationLabelMode(station, this.options) : 'none',
-      station => visible && stationVisible(station, this.options), visible && (this.options.entrance || this.options.fixed || this.options.continuation) ? station => stationMarker(station, this.options) : undefined,
+    if (visible || additional.length) this.labels.draw(camera, width, height, visible ? this.origin : origin ?? this.origin, visible ? station => stationLabelMode(station, options) : 'none',
+      station => visible && stationVisible(station, options), visible && (options.entrance || options.fixed || options.continuation) ? station => stationMarker(station, options) : undefined,
       pixelRatio, whiteBackground, additional);
   }
 

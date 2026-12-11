@@ -124,6 +124,8 @@ export class StationLabels {
   /** Names drawn last time: they keep their place first, so moving views do not swap overlapping names from frame to frame. */
   private shown = new Set<Station>();
   private matrix = new Matrix4();
+  /** Station symbols and names fading between animation views (how far each shows), or undefined. */
+  fade: { marker(symbol: StationMarker): number; name(station: Station, symbol: StationMarker | undefined): number } | undefined;
   constructor(private canvas?: HTMLCanvasElement) {}
 
   setStations(stations: Station[]) {
@@ -175,7 +177,11 @@ export class StationLabels {
         const size = symbol === 'entrance' ? symbolSizeAt(screenDepth) : 1;
         // Small entrances that would touch one already drawn hide behind it.
         if (symbol === 'entrance' && !claimSymbol(station, screenX, screenY, 7 * size, size)) return;
+        const alpha = this.fade?.marker(symbol) ?? 1;
+        if (alpha <= 0) return;
+        context.globalAlpha = alpha;
         drawStationMarker(context, symbol, screenX, screenY, size, whiteBackground);
+        context.globalAlpha = 1;
         const radius = 10 * markerScale(symbol) * size;
         const x = Math.max(0, screenX - radius), y = Math.max(0, screenY - radius);
         this.occupancy.reserve(x, y, Math.min(width, screenX + radius) - x, Math.min(height, screenY + radius) - y);
@@ -214,7 +220,9 @@ export class StationLabels {
       if (station) drawn.add(station);
       context.fillStyle = whiteBackground ? '#162531' : '#ffffff';
       const textX = left + (symbol ? 0 : 2);
+      context.globalAlpha = station && this.fade ? this.fade.name(station, symbol) : 1;
       context.strokeText(text, textX, top + HEIGHT / 2); context.fillText(text, textX, top + HEIGHT / 2);
+      context.globalAlpha = 1;
     };
     const drawn = new Set<Station>(), last = this.shown;
     for (const label of additional) if (!label.icon) draw(label);

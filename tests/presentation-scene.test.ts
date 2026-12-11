@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applySceneSettings, blendSceneSettings, captureSceneSettings, presentationControlIds, registerSceneControl, sharedSceneChanges, snapshotPresentationControls } from '../src/presentation-scene';
+import { applySceneSettings, blendSceneSettings, captureSceneSettings, presentationControlIds, registerSceneControl, describeScene, endSceneFades, registerSceneFade, differingScene, snapshotPresentationControls } from '../src/presentation-scene';
 
 class Control extends EventTarget {
   type = 'checkbox'; checked = true; value = ''; events: string[] = [];
@@ -80,19 +80,34 @@ describe('presentation scene settings', () => {
 });
 
 
-describe('settings switched by hand that every view shares', () => {
-  const on = { 'scene-vis-walls': 'true', 'scene-vis-centerline': 'true', 'scene-vis-labels': 'true', 'scene-label-name': 'true', 'scene-label-comment': 'false' };
-  it('go to every view; settings that differ between views stay with them', () => {
-    const before = { ...on }, after = { ...on, 'scene-vis-walls': 'false', 'scene-vis-centerline': 'false' };
-    expect(sharedSceneChanges([on, on], before, after)).toEqual({ 'scene-vis-walls': 'false', 'scene-vis-centerline': 'false' });
-    expect(sharedSceneChanges([on, { ...on, 'scene-vis-walls': 'false' }], before, after)).toEqual({ 'scene-vis-centerline': 'false' });
-    expect(sharedSceneChanges([], before, after)).toEqual({});
-    expect(sharedSceneChanges([on], before, before)).toEqual({});
+describe('a view\'s settings as a list', () => {
+  it('names what the view keeps, in the order of the menus', () => {
+    const rows = describeScene({ 'scene-vis-walls': 'false', 'scene-vis-centerline': 'true', 'scene-vis-labels': 'true', 'scene-label-name': 'true', 'scene-label-survey': 'false',
+      'scene-vis-surface': 'true', 'scene-surface-transparency': 'true', 'scene-surface-opacity': '0.5', 'scene-lochjs-maps': 'ortho:0.8', 'scene-lochjs-surface-brightness': '20' },
+    { label: mode => mode === 'number' ? 'Number' : mode, layer: id => id === 'ortho' ? 'Orthophoto' : id });
+    expect(rows.map(row => [row.name, row.value])).toEqual([['Walls', 'off'], ['Centreline', 'on'], ['Station labels', 'Number'], ['Surface', 'transparent, opacity 50 %'], ['Image brightness', '+20 %'], ['Map layers', 'Orthophoto 80 %']]);
+    expect(rows[3].keys).toEqual(['scene-vis-surface', 'scene-surface-transparency', 'scene-surface-opacity']);
+    expect(describeScene({})).toEqual([]);
   });
-  it('keeps the station-label attributes together', () => {
-    const after = { ...on, 'scene-vis-labels': 'false', 'scene-label-name': 'false' };
-    expect(sharedSceneChanges([on, on], on, after)).toEqual({ 'scene-vis-labels': 'false', 'scene-label-name': 'false', 'scene-label-comment': 'false' });
-    const other = { ...on, 'scene-label-name': 'false', 'scene-label-comment': 'true' };
-    expect(sharedSceneChanges([on, other], on, after)).toEqual({});
+});
+
+describe('switches fading between views', () => {
+  it('fades what differs, all the way, and ends on arrival', () => {
+    const seen: (number | undefined)[] = [];
+    registerSceneFade({ key: 'scene-test-walls', fade: amount => seen.push(amount) });
+    blendSceneSettings({ 'scene-test-walls': 'true' }, { 'scene-test-walls': 'false' }, .25);
+    blendSceneSettings({ 'scene-test-walls': 'false' }, { 'scene-test-walls': 'true' }, .25);
+    blendSceneSettings({ 'scene-test-walls': 'true' }, { 'scene-test-walls': 'true' }, .5);
+    blendSceneSettings({ 'scene-test-walls': 'true' }, { 'scene-test-walls': 'false' }, .5);
+    endSceneFades();
+    expect(seen).toEqual([.75, .25, undefined, .5, undefined]);
+  });
+});
+
+describe('settings set now that some view has otherwise', () => {
+  it('lists them with the views\' values', () => {
+    const on = { 'scene-vis-walls': 'true', 'scene-vis-centerline': 'true' };
+    const rows = differingScene([on, { ...on, 'scene-vis-walls': 'false' }, on], { 'scene-vis-walls': 'false', 'scene-vis-centerline': 'true' });
+    expect(rows.map(row => [row.name, row.value, row.views, row.keys])).toEqual([['Walls', 'off', 'on (2), off (1)', ['scene-vis-walls']]]);
   });
 });

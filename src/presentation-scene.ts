@@ -48,7 +48,34 @@ function setControl(id: string, value: string | boolean) {
   if (typeof value === 'boolean') (element as HTMLInputElement).checked = value; else element.value = value;
   element.dispatchEvent(new Event(id.endsWith('-opacity') ? 'input' : 'change', { bubbles: true }));
 }
+/** The station-label mode (the select's value) a view's settings ask for; undefined when they ask for none this app has. */
+export function labelModeOf(settings: Record<string, string>) {
+  const modes = ['comment', 'name', 'altitude'].filter(mode => truth(settings[`scene-label-${mode}`] ?? 'false'));
+  if (settings['scene-vis-labels'] !== undefined && !truth(settings['scene-vis-labels'])) return 'none';
+  if (modes.length === 1 && (!truth(settings['scene-label-survey'] ?? '') || modes[0] === 'name'))
+    return modes[0] === 'comment' ? 'comments' : modes[0] === 'altitude' ? 'altitude' : truth(settings['scene-label-survey'] ?? '') ? 'full' : 'number';
+  if (modes.length === 0 && settings['scene-label-name'] !== undefined && !truth(settings['scene-label-survey'] ?? '')) return 'none';
+  return undefined;
+}
+/**
+ * Switches that fade while the camera travels between two views that set them differently (walls,
+ * the centreline and its parts, station dots and symbols, labels, indicators, overlays): `fade` gets
+ * how far it shows (1 → 0 going off, 0 → 1 coming on), and undefined when the fade is over.
+ */
+export type SceneFade = { key: string; fade(amount: number | undefined, on: Record<string, string>): void };
+const fades: SceneFade[] = [];
+const fading = new Set<SceneFade>();
+export function registerSceneFade(fade: SceneFade) {
+  const at = fades.findIndex(item => item.key === fade.key);
+  if (at >= 0) fades[at] = fade; else fades.push(fade);
+}
+/** Ends every fade (a view reached, playback or a film stopped): the switches show as they are set. */
+export function endSceneFades() {
+  for (const fade of fading) fade.fade(undefined, {});
+  fading.clear();
+}
 export function applySceneSettings(settings: Record<string, string>) {
+  endSceneFades();
   for (const [key, id] of Object.entries(checks)) if (settings[key] !== undefined) setControl(id, truth(settings[key]));
   for (const type of ['surface', 'walls']) {
     const key = `scene-${type}-opacity`, opacity = Number(settings[key]);
@@ -58,12 +85,8 @@ export function applySceneSettings(settings: Record<string, string>) {
     const mode = settings['scene-color-mode'];
     if (mode === undefined || mode === '0' || mode === '1') setControl('centreline-color', settings['scene-color-apply-centerline'] !== undefined && !truth(settings['scene-color-apply-centerline']) || mode === '0' ? 'default' : 'altitude');
   }
-  const modes = ['comment', 'name', 'altitude'].filter(mode => truth(settings[`scene-label-${mode}`] ?? 'false'));
-  if (settings['scene-vis-labels'] !== undefined && !truth(settings['scene-vis-labels'])) setControl('station-label', 'none');
-  else if (modes.length === 1 && (!truth(settings['scene-label-survey'] ?? '') || modes[0] === 'name')) {
-    const label = modes[0] === 'comment' ? 'comments' : modes[0] === 'altitude' ? 'altitude' : truth(settings['scene-label-survey'] ?? '') ? 'full' : 'number';
-    setControl('station-label', label);
-  } else if (modes.length === 0 && settings['scene-label-name'] !== undefined && !truth(settings['scene-label-survey'] ?? '')) setControl('station-label', 'none');
+  const label = labelModeOf(settings);
+  if (label !== undefined) setControl('station-label', label);
   for (const control of extras) { const value = settings[extraKey(control)]; if (value !== undefined) control.apply(value); }
 }
 /**
@@ -72,7 +95,14 @@ export function applySceneSettings(settings: Record<string, string>) {
  * settings blend; switches change when the camera arrives.
  */
 export function blendSceneSettings(from: Record<string, string>, to: Record<string, string>, t: number) {
-  if (!(t > 0)) return;
+  if (!(t > 0)) { endSceneFades(); return; }
+  const amount = Math.min(1, t);
+  for (const fade of fades) {
+    const first = from[fade.key], next = to[fade.key];
+    if (first !== undefined && next !== undefined && truth(first) !== truth(next)) {
+      fade.fade(truth(first) ? 1 - amount : amount, truth(first) ? from : to); fading.add(fade);
+    } else if (fading.delete(fade)) fade.fade(undefined, {});
+  }
   const shown = (settings: Record<string, string>) => {
     if (settings['scene-vis-surface'] !== undefined && !truth(settings['scene-vis-surface'])) return 0;
     if (!truth(settings['scene-surface-transparency'] ?? 'false')) return 1;
@@ -99,26 +129,70 @@ export function snapshotPresentationControls() {
   return () => { for (const [id, value] of values) setControl(id, value); for (const [control, value] of extraValues) control.apply(value); };
 }
 
-/** Settings kept as several attributes that change together (station labels; centreline colour). */
-const sceneGroups = [['scene-vis-labels', 'scene-label-comment', 'scene-label-altitude', 'scene-label-name', 'scene-label-survey'],
-  ['scene-color-mode', 'scene-color-apply-centerline']];
+/** Names for the context menu's list: station-label modes and map layers by their ids. */
+export type SceneNames = { label?(mode: string): string; layer?(id: string): string };
 /**
- * What the user switched (from `before` to `after`) that every view shares, for every view: a
- * setting all views have alike is no change between them, so Visibility and the rest keep deciding
- * what the animation shows. A setting that differs between views stays with each view.
+ * A view's kept settings as rows of a list (name, value), in the order of the menus: what the view
+ * shows with Scene changes. Settings the view does not keep are left out.
  */
-export function sharedSceneChanges(views: readonly Record<string, string>[], before: Record<string, string>, after: Record<string, string>) {
-  const changed = Object.keys(after).filter(key => after[key] !== before[key]);
-  const result: Record<string, string> = {};
-  if (!views.length) return result;
-  const done = new Set<string>();
-  for (const key of changed) {
-    if (done.has(key)) continue;
-    const keys = sceneGroups.find(group => group.includes(key)) ?? [key];
-    keys.forEach(item => done.add(item));
-    // Every view that has it has the value it had before (views without it follow the current setting anyway).
-    const alike = keys.every(item => views.every(view => view[item] === undefined || view[item] === before[item]));
-    if (alike) for (const item of keys) if (after[item] !== undefined) result[item] = after[item];
+export type SceneRow = { name: string; value: string; keys: string[] };
+export function describeScene(settings: Record<string, string>, names: SceneNames = {}): SceneRow[] {
+  const rows: SceneRow[] = [];
+  const add = (name: string, value: string, keys: string[]) => rows.push({ name, value, keys });
+  const onOff = (name: string, key: string) => { if (settings[key] !== undefined) add(name, truth(settings[key]) ? 'on' : 'off', [key]); };
+  const percent = (value: string | undefined) => `${Math.round(Math.max(0, Math.min(1, Number(value ?? 1) || 0)) * 100)} %`;
+  onOff('Walls', 'scene-vis-walls');
+  onOff('Centreline', 'scene-vis-centerline');
+  onOff('Underground shots', 'scene-vis-centerline-cave'); onOff('Surface shots', 'scene-vis-centerline-surface');
+  onOff('Splays', 'scene-vis-centerline-splay'); onOff('Duplicates', 'scene-vis-centerline-duplicate');
+  if (settings['scene-color-apply-centerline'] !== undefined || settings['scene-color-mode'] !== undefined) {
+    const mode = settings['scene-color-mode'];
+    add('Centreline colour', mode !== undefined && mode !== '0' && mode !== '1' ? 'as in Loch' : mode === '0' || settings['scene-color-apply-centerline'] !== undefined && !truth(settings['scene-color-apply-centerline']) ? 'one colour' : 'altitude',
+      ['scene-color-mode', 'scene-color-apply-centerline']);
   }
-  return result;
+  onOff('Station dots', 'scene-vis-centerline-station'); onOff('Entrances', 'scene-vis-centerline-entrance'); onOff('Fixed points', 'scene-vis-centerline-fix');
+  if (Object.keys(settings).some(key => key === 'scene-vis-labels' || key.startsWith('scene-label-'))) {
+    const mode = labelModeOf(settings);
+    add('Station labels', mode === undefined ? 'as in Loch' : mode === 'none' ? 'none' : names.label?.(mode) ?? mode,
+      ['scene-vis-labels', 'scene-label-comment', 'scene-label-altitude', 'scene-label-name', 'scene-label-survey']);
+  }
+  if (settings['scene-vis-surface'] !== undefined) {
+    add('Surface', !truth(settings['scene-vis-surface']) ? 'off'
+      : truth(settings['scene-surface-transparency'] ?? 'false') ? `transparent, opacity ${percent(settings['scene-surface-opacity'])}` : 'opaque',
+    ['scene-vis-surface', 'scene-surface-transparency', 'scene-surface-opacity']);
+  }
+  onOff('Nearest layer only', 'scene-lochjs-surface-nearest'); onOff('Opaque underside', 'scene-lochjs-surface-opaque-underside');
+  onOff('Image overlay', 'scene-surface-texture');
+  const brightness = settings['scene-lochjs-surface-brightness'];
+  if (brightness !== undefined) { const value = Math.round(Number(brightness) || 0); add('Image brightness', `${value > 0 ? '+' : ''}${value} %`, ['scene-lochjs-surface-brightness']); }
+  const maps = settings['scene-lochjs-maps'];
+  if (maps !== undefined) add('Map layers', maps.split(',').filter(Boolean).map(item => {
+    const [id, opacity] = item.split(':');
+    return `${names.layer?.(id) ?? id} ${percent(opacity)}`;
+  }).join(', ') || 'none', ['scene-lochjs-maps']);
+  onOff('SHP points', 'scene-lochjs-shp'); onOff('Field objects', 'scene-lochjs-objects'); onOff('LiDAR candidates', 'scene-lochjs-candidates');
+  onOff('Bounding box', 'scene-vis-bbox'); onOff('Indicators', 'scene-vis-indicators');
+  if (settings['scene-walls-transparency'] !== undefined || settings['scene-walls-opacity'] !== undefined)
+    add('Wall transparency', `${truth(settings['scene-walls-transparency'] ?? 'false') ? `on, opacity ${percent(settings['scene-walls-opacity'])}` : 'off'} (kept for Loch)`, ['scene-walls-transparency', 'scene-walls-opacity']);
+  return rows;
+}
+
+/**
+ * The settings set now (`current`) that some view has otherwise, each with the views' values: for
+ * giving every view chosen settings as they are now.
+ */
+export function differingScene(views: readonly Record<string, string>[], current: Record<string, string>, names: SceneNames = {}) {
+  const viewRows = views.map(view => new Map(describeScene(view, names).map(row => [row.name, row])));
+  return describeScene(current, names).filter(row => !row.name.startsWith('Wall transparency')).flatMap(row => {
+    const values = viewRows.map(rows => rows.get(row.name)?.value);
+    const differing = row.keys.some(key => views.some(view => view[key] !== undefined && view[key] !== current[key]));
+    if (!differing) return [];
+    const counts = new Map<string, number>();
+    for (const value of values) if (value !== undefined) counts.set(value, (counts.get(value) ?? 0) + 1);
+    return [{ ...row, views: [...counts].map(([value, count]) => `${value} (${count})`).join(', ') }];
+  });
+}
+/** These settings (by their keys) as they are now, for every view. */
+export function sceneValues(current: Record<string, string>, keys: readonly string[]) {
+  return Object.fromEntries(keys.filter(key => current[key] !== undefined).map(key => [key, current[key]]));
 }

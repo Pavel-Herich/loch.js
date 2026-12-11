@@ -90,13 +90,24 @@ function overlayNode(overlay: ImageOverlay): Element | undefined {
  * not drawn again, so a film draws only what changes from frame to frame.
  */
 let drawnOverlays = new Map<string, Promise<HTMLImageElement>>();
-type Placed = { image: Promise<HTMLImageElement>; left: number; top: number; width: number; height: number };
+type Placed = { image: Promise<HTMLImageElement>; opacity: number; left: number; top: number; width: number; height: number };
+/**
+ * How see-through an overlay is from the elements around it (an indicator in a panel fading out
+ * between animation views): applied when its picture is drawn, so the picture itself is kept. Its
+ * own opacity is in its picture.
+ */
+function inheritedOpacity(overlay: ImageOverlay) {
+  let element = 'html' in overlay ? null : (overlay instanceof Element ? overlay : overlay.element).parentElement, opacity = 1;
+  for (; element; element = element.parentElement) { const own = Number(element.style?.opacity || 1); if (Number.isFinite(own)) opacity *= own; }
+  return opacity;
+}
 function indicatorImages(overlays: ImageOverlay[], width: number, height: number): Placed[] {
   const texts = new Map<string, OverlayText>();
-  const nodes = overlays.map(overlay => overlayText(overlay, texts)).filter((text): text is NonNullable<OverlayText> => Boolean(text));
+  const nodes = overlays.map(overlay => ({ text: overlayText(overlay, texts), opacity: inheritedOpacity(overlay) }))
+    .filter((node): node is { text: NonNullable<OverlayText>; opacity: number } => Boolean(node.text) && node.opacity > 0);
   overlayTexts = texts;
   const kept = new Map<string, Promise<HTMLImageElement>>();
-  const placed = nodes.map(({ text: node }) => {
+  const placed = nodes.map(({ text: { text: node }, opacity }) => {
     const area = { left: 0, top: 0, width, height };
     const html = `<div xmlns="http://www.w3.org/1999/xhtml" style="position:relative;width:${area.width}px;height:${area.height}px;">${node}</div>`;
     const image = kept.get(html) ?? drawnOverlays.get(html) ?? new Promise<HTMLImageElement>((resolve, reject) => {
@@ -106,7 +117,7 @@ function indicatorImages(overlays: ImageOverlay[], width: number, height: number
       image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${area.width}" height="${area.height}"><foreignObject width="100%" height="100%">${html}</foreignObject></svg>`)}`;
     });
     kept.set(html, image);
-    return { image, ...area };
+    return { image, opacity, ...area };
   });
   drawnOverlays = kept;
   return placed;
@@ -126,11 +137,17 @@ export function composeImageLater(view: HTMLCanvasElement, labels: HTMLCanvasEle
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Could not create image canvas');
     context.drawImage(view, 0, 0);
-    for (const layer of Array.isArray(labels) ? labels : [labels]) if (!layer.hidden && layer.width && layer.height) context.drawImage(layer, 0, 0, canvas.width, canvas.height);
+    for (const layer of Array.isArray(labels) ? labels : [labels]) {
+      // A canvas fading between animation views is see-through as on screen.
+      const opacity = Number(layer.style?.opacity || 1);
+      if (layer.hidden || !layer.width || !layer.height || !(opacity > 0)) continue;
+      context.globalAlpha = Math.min(1, opacity); context.drawImage(layer, 0, 0, canvas.width, canvas.height); context.globalAlpha = 1;
+    }
     const placed = indicatorImages(overlays, size.width, size.height);
     const image = Promise.all(placed.map(item => item.image)).then(images => {
       const scaleX = canvas.width / size.width, scaleY = canvas.height / size.height;
-      placed.forEach((item, i) => context.drawImage(images[i], item.left * scaleX, item.top * scaleY, item.width * scaleX, item.height * scaleY));
+      placed.forEach((item, i) => { context.globalAlpha = item.opacity; context.drawImage(images[i], item.left * scaleX, item.top * scaleY, item.width * scaleX, item.height * scaleY); });
+      context.globalAlpha = 1;
       return canvas;
     }, fail);
     return { image };

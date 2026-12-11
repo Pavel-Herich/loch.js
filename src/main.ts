@@ -35,7 +35,7 @@ import { POINT_FORMATS, toCsv, toGeoJson, toGpx, toKml, toShapefile, type Export
 import { LayerBrowser } from './layers-ui';
 import { searchModel, type SearchResult } from './search';
 import { browsablePoints } from './layers-ui';
-import { STATION_ENTRANCE, temporaryStation, type Station } from './lox-stations';
+import { STATION_ENTRANCE, temporaryStation, type Station, type StationLabel } from './lox-stations';
 import { animateRotationCentre, pickModelPoint, RotationCentrePicker, setRotationCentre } from './pivot';
 import { DeviceLocation, formatFix, markerScreenPosition, type LocationFix, type LocationState, headingScreenAngle } from './location';
 import { DeviceHeading, phoneView } from './heading';
@@ -61,7 +61,8 @@ import { imageCamera, renderImage } from './render-image';
 import { applyImageBackground, setAnnotationContrast } from './image-print-theme';
 import { flashButton, initializePresentation } from './presentation-ui';
 import { capturePresentationCamera, presentationCamera, type PresentationPose } from './presentation-timeline';
-import { applySceneSettings, blendSceneSettings, registerSceneControl, snapshotPresentationControls } from './presentation-scene';
+import { applySceneSettings, blendSceneSettings, endSceneFades, labelModeOf, registerSceneControl, registerSceneFade, snapshotPresentationControls } from './presentation-scene';
+import { fadeObject } from './scene-fade';
 import { WaterEffects, flowPath } from './water-effects';
 import { speedStep, speedText, speedValue } from './speed';
 import { WaterComposite } from './water-composite';
@@ -3638,6 +3639,7 @@ const presentation = initializePresentation({
     pivotHint.textContent = 'Click the place for the label: a wall, the surface, a centreline shot or a symbol · Esc cancels'; pivotHint.hidden = false;
   }),
   redraw: () => redrawView(),
+  layerName: id => UNDERLAY_SERVICES.find(service => service.id === id)?.title ?? id,
   pickPath: (kind, start) => new Promise(resolve => {
     labelPick?.(); labelPick = undefined;
     if (pathPick) endPathPick(false);
@@ -3665,7 +3667,7 @@ const presentation = initializePresentation({
       const checkbox = document.querySelector<HTMLInputElement>('#autorotate')!;
       if (checkbox.checked) { checkbox.checked = false; checkbox.dispatchEvent(new Event('change')); }
       controls.minPolarAngle = 0; controls.maxPolarAngle = Math.PI;
-    } else { controls.minPolarAngle = 0; controls.maxPolarAngle = Math.PI; controls.update(); setTiltLocked(controls, lockTilt.checked); }
+    } else { endSceneFades(); controls.minPolarAngle = 0; controls.maxPolarAngle = Math.PI; controls.update(); setTiltLocked(controls, lockTilt.checked); }
     autorotate.resetTime();
   },
   error(error, file) { menus.expand(); showLoadError(status, error, { phase: 'Reading animation', ...(file ? { file } : { source: 'Animation' }) }); },
@@ -3749,6 +3751,33 @@ registerSceneControl({
     }
   },
 });
+/*
+ * Switches that differ between two views fade while the camera travels from one to the other, as
+ * the surface does: walls, the centreline and its parts, station dots and symbols, station labels,
+ * indicators, field objects, SHP points and LiDAR candidates; they switch when it arrives.
+ */
+const checkedBox = (id: string) => document.querySelector<HTMLInputElement>(id)!.checked;
+registerSceneFade({ key: 'scene-vis-walls', fade(amount) { walls.visible = amount === undefined ? checkedBox('#walls') : amount > 0; fadeObject(walls, amount); invalidateView(); } });
+registerSceneFade({ key: 'scene-vis-centerline', fade(amount) { lines.visible = amount === undefined ? checkedBox('#lines') : amount > 0; centreline.fade('group', amount); } });
+for (const [key, part] of [['scene-vis-centerline-cave', 'underground'], ['scene-vis-centerline-surface', 'surface'], ['scene-vis-centerline-splay', 'splay'],
+  ['scene-vis-centerline-duplicate', 'duplicate'], ['scene-vis-centerline-station', 'stations'], ['scene-vis-centerline-entrance', 'entrance'], ['scene-vis-centerline-fix', 'fixed']] as const)
+  registerSceneFade({ key, fade: amount => centreline.fade(part, amount) });
+registerSceneFade({ key: 'scene-vis-labels', fade: (amount, on) => centreline.fade('labels', amount, (labelModeOf(on) ?? 'none') as StationLabel) });
+/** Indicators fading between views (their panel in a film too). */
+let indicatorFade: number | undefined;
+/** An overlay switched on for its fade in, see-through as far as it has faded (the switch itself changes on arrival). */
+function overlayFade(key: string, box: string, elements: () => (HTMLElement | null)[], after?: (amount: number | undefined) => void) {
+  registerSceneFade({ key, fade(amount) {
+    const input = document.querySelector<HTMLInputElement>(box)!;
+    if (amount !== undefined && !input.checked) { input.checked = true; input.dispatchEvent(new Event('change', { bubbles: true })); }
+    for (const element of elements()) if (element) element.style.opacity = amount === undefined ? '' : String(amount);
+    after?.(amount); invalidateView();
+  } });
+}
+overlayFade('scene-vis-indicators', '#indicators', () => ['#model-indicators', '#scale-indicator', '#vertical-scale'].map(id => document.querySelector<HTMLElement>(id)), amount => { indicatorFade = amount; });
+overlayFade('scene-lochjs-objects', '#objects-visible', () => [document.querySelector<HTMLElement>('#object-markers')]);
+overlayFade('scene-lochjs-shp', '#layers-visible', () => [layerCanvas]);
+overlayFade('scene-lochjs-candidates', '#candidates-visible', () => [candidateCanvas]);
 const loadsForView = (id: string) => { const service = UNDERLAY_SERVICES.find(item => item.id === id); return service?.kind === 'xyz' && Boolean(service.onDemand); };
 /** Map layers that load for the view: all ready and nothing loading (or the time is up). */
 async function mapsSettled(signal: AbortSignal, timeout = 20000) {
@@ -3784,7 +3813,7 @@ function exportOverlays(size: { width: number; height: number }, white: boolean)
     const items = ['#compass-indicator', '#tilt-indicator', '#legend'].map(query => document.querySelector<HTMLElement>(query)).filter(shown);
     const rects = items.map(item => item.getBoundingClientRect()), gap = 8, pad = 8;
     const rowHeight = Math.max(0, ...rects.map(rect => rect.height)), rowWidth = rects.reduce((sum, rect) => sum + rect.width, 0) + gap * Math.max(0, items.length - 1);
-    if (items.length && !white) overlays.push({ html: `<div style="position:absolute;left:12px;top:12px;width:${rowWidth + 2 * pad}px;height:${rowHeight + 2 * pad}px;box-sizing:border-box;background:#162531e6;border:1px solid #3c5668;border-radius:10px"></div>` });
+    if (items.length && !white) overlays.push({ html: `<div style="opacity:${indicatorFade ?? 1};position:absolute;left:12px;top:12px;width:${rowWidth + 2 * pad}px;height:${rowHeight + 2 * pad}px;box-sizing:border-box;background:#162531e6;border:1px solid #3c5668;border-radius:10px"></div>` });
     let left = 12 + pad;
     items.forEach((item, index) => { overlays.push({ element: item, left, top: 12 + pad + (rowHeight - rects[index].height) / 2 }); left += rects[index].width + gap; });
     // A film shows the scale only in orthographic projection (in perspective it holds only at the rotation centre).
@@ -3886,7 +3915,7 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
   } finally {
     presentationGuides.group.visible = guidesVisible; filmSeconds = undefined;
     if (imageDialog.animation()) for (const mesh of largeScene?.geometryBatches() ?? []) mesh.geometry.dispose();
-    restoreScene(); restoreBackground?.(); restoreLayout(); wakeLock.dispose(); presentation.resetScene();
+    endSceneFades(); restoreScene(); restoreBackground?.(); restoreLayout(); wakeLock.dispose(); presentation.resetScene();
     camera = originalCamera; lighting.updateCamera(); exportRendering = false; autorotate.resetTime(); presentation.player.resetTime(); invalidateView();
     if (onCanvas) { renderer.setPixelRatio(viewRatio); resize(); }
   }

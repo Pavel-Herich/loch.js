@@ -4,6 +4,7 @@ import { SHOT_DUPLICATE, SHOT_SPLAY, SHOT_SURFACE, type Shot } from './lox-shots
 import { StationScene, type StationOptions } from './stations';
 import type { Station, StationLabel } from './lox-stations';
 import { altitudeFraction, colourRange } from './altitude-range';
+import { fadeMaterial } from './scene-fade';
 
 type AltitudeRange = { minZ: number; maxZ: number };
 export type CentrelineOptions = StationOptions & { color: 'altitude' | 'default'; duplicate: boolean };
@@ -24,6 +25,8 @@ export function centrelineColor(z: number, flags: number, range: AltitudeRange, 
   return color.setHSL((1 - t) * .68, splay ? .41 : .82, splay ? .27 : .54);
 }
 
+export type CentrelineFadePart = 'group' | 'underground' | 'surface' | 'splay' | 'duplicate' | 'stations' | 'entrance' | 'fixed' | 'labels';
+export type CentrelineFades = Partial<Record<CentrelineFadePart, number>> & { labelMode?: StationLabel };
 type Entry = { flags: number; lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> };
 export class CentrelineScene {
   options = { ...DEFAULT_CENTRELINE_OPTIONS };
@@ -48,8 +51,9 @@ export class CentrelineScene {
       const bucket = buckets.get(flags);
       if (bucket) bucket.push(shot); else buckets.set(flags, [shot]);
     }
-    const material = new THREE.LineBasicMaterial({ vertexColors: true, toneMapped: false });
+    // A material each, so each part can fade on its own between animation views.
     for (const [flags, shots] of buckets) {
+      const material = new THREE.LineBasicMaterial({ vertexColors: true, toneMapped: false });
       const positions = new Float32Array(shots.length * 6);
       let offset = 0;
       for (const shot of shots) for (const point of [shot.from, shot.to]) {
@@ -64,7 +68,6 @@ export class CentrelineScene {
       lines.name = `Centreline ${flags}`;
       this.group.add(lines); this.entries.push({ flags, lines });
     }
-    if (!this.entries.length) material.dispose();
     this.stationDetails = model.stationDetails ?? [];
     this.stations.setModel(this.stationDetails, origin);
     this.updateColors(); this.updateVisibility();
@@ -79,8 +82,23 @@ export class CentrelineScene {
     if (recolor) this.updateColors();
     this.updateVisibility(); this.onChange();
   }
+  private fades: CentrelineFades = {};
+  /** A part fading in or out between animation views (how far it shows, 0–1), or undefined when it shows as set. */
+  fade(part: CentrelineFadePart, amount: number | undefined, labelMode?: StationLabel) {
+    if (amount === undefined) { delete this.fades[part]; if (part === 'labels') delete this.fades.labelMode; }
+    else { this.fades[part] = Math.max(0, Math.min(1, amount)); if (part === 'labels') this.fades.labelMode = labelMode; }
+    this.updateVisibility(); this.onChange();
+  }
   private updateVisibility() {
-    for (const entry of this.entries) entry.lines.visible = centrelineVisible(entry.flags, this.options);
+    const fades = this.fades, options = this.options, fading = Object.keys(fades).length > 0;
+    const shown = (part: Exclude<CentrelineFadePart, 'group' | 'labels'>, on: boolean) => fades[part] ?? (on ? 1 : 0);
+    for (const entry of this.entries) {
+      if (!fading) { entry.lines.visible = centrelineVisible(entry.flags, options); fadeMaterial(entry.lines.material, undefined); continue; }
+      const amount = (entry.flags & SHOT_SURFACE ? shown('surface', options.surface) : shown('underground', options.underground))
+        * (entry.flags & SHOT_SPLAY ? shown('splay', options.splay) : 1) * (entry.flags & SHOT_DUPLICATE ? shown('duplicate', options.duplicate) : 1) * (fades.group ?? 1);
+      entry.lines.visible = amount > 0; fadeMaterial(entry.lines.material, amount > 0 ? amount : undefined);
+    }
+    this.stations.setFades(fades);
     this.stations.setOptions(this.options);
   }
   private updateColors() {

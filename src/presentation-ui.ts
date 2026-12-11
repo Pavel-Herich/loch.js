@@ -12,7 +12,7 @@ const effectDialogElement = () => globalThis.document.querySelector<HTMLDialogEl
 import type { PositionLabel } from './station-labels';
 import { PresentationTimeline, type PresentationPose } from './presentation-timeline';
 import { PresentationPlayer } from './presentation-player';
-import { applySceneSettings, blendSceneSettings, captureSceneSettings, sharedSceneChanges } from './presentation-scene';
+import { applySceneSettings, blendSceneSettings, captureSceneSettings, describeScene, differingScene, sceneValues } from './presentation-scene';
 import { initializeSaveFile } from './save-image';
 import { readPresentationXml } from './presentation-file';
 
@@ -30,7 +30,9 @@ type Host = { capture(): LxaCamera; walker(): boolean; apply(pose: PresentationP
    */
   pickPath?(kind: 'rain' | 'flow', start?: AnimationEffect): Promise<{ points: [number, number, number][]; handles?: AnimationEffect['handles']; ground?: 'surface' | 'under' } | undefined>;
   /** The view must be drawn again (water paused or let run). */
-  redraw?(): void };
+  redraw?(): void;
+  /** A map layer's name by its id (for the list of a view's settings). */
+  layerName?(id: string): string };
 export function initializePresentation(host: Host) {
   let document = Presentation.create(), timeline = new PresentationTimeline([], true), filename = '', dirty = false, appliedScene = -1;
   const panel = globalThis.document.querySelector<HTMLDialogElement>('#presentation-panel')!;
@@ -393,14 +395,14 @@ export function initializePresentation(host: Host) {
         }
       }
       own.document.title = 'Animation'; own.document.body.classList.add('presentation-window');
-      own.document.body.append(...[panel, edit, labelDialog, effectDialog].filter((element): element is HTMLDialogElement => Boolean(element)));
+      own.document.body.append(...[panel, edit, labelDialog, effectDialog, allDialog].filter((element): element is HTMLDialogElement => Boolean(element)));
       panel.classList.add('detached'); if (!panel.open) panel.show();
       detached = own; detachButton.textContent = '⇲'; detachButton.title = 'Back into the page'; detachButton.setAttribute('aria-label', detachButton.title);
       own.document.addEventListener('keydown', escape);
       own.addEventListener('pagehide', () => {
         detached = undefined; panel.classList.remove('detached');
         const open = panel.open;
-        globalThis.document.body.append(...[panel, edit, labelDialog, effectDialog].filter((element): element is HTMLDialogElement => Boolean(element)));
+        globalThis.document.body.append(...[panel, edit, labelDialog, effectDialog, allDialog].filter((element): element is HTMLDialogElement => Boolean(element)));
         if (open) { panel.close(); panel.show(); }
         detachButton.textContent = '⧉'; detachButton.title = 'Move into a window of its own'; detachButton.setAttribute('aria-label', detachButton.title);
         refresh();
@@ -468,32 +470,102 @@ export function initializePresentation(host: Host) {
   function escape(event: KeyboardEvent) {
     const own = (event.currentTarget as Document | null) ?? globalThis.document;
     if (event.key !== 'Escape' || own.querySelector('dialog:modal')) return;
+    // Esc closes a view's menu first (the browser does), not the editor under it.
+    if (own.querySelector('#view-menu:popover-open')) return;
     if (player.playing) { player.stop(); event.preventDefault(); }
     else if (panel.open && !detached) { panel.close(); event.preventDefault(); }
   }
   globalThis.document.addEventListener('keydown', escape);
   /*
-   * With Scene changes, a setting switched by hand (Visibility, the menus, the dock) that every view
-   * has alike is switched in every view, so the animation and its film show what the view shows;
-   * a setting that differs between views stays with each of them (Update takes the view's own).
+   * A view's context menu (right click, a long press, or the context-menu key on the list): the
+   * settings it keeps, with Go to view, Edit… and Update.
    */
-  let sceneBefore: Record<string, string> | undefined, sceneCheck: ReturnType<typeof setTimeout> | undefined;
-  const watching = (event: Event) => document.sceneChanges && document.count > 0 && !player.playing && host.canPlay()
-    && !(event.target instanceof Node && (panel.contains(event.target) || event.target.ownerDocument !== globalThis.document || (event.target as Element).closest?.('dialog')));
-  const before = (event: Event) => { if (event.isTrusted && watching(event)) sceneBefore = captureSceneSettings(); };
-  const after = (event: Event) => {
-    if (!event.isTrusted || !sceneBefore || !watching(event)) return;
-    globalThis.clearTimeout(sceneCheck);
-    sceneCheck = globalThis.setTimeout(() => {
-      if (!sceneBefore || player.playing) return;
-      const now = captureSceneSettings();
-      const shared = sharedSceneChanges(document.views().map(view => view.scene), sceneBefore, now);
-      sceneBefore = now;
-      if (Object.keys(shared).length) mutate(() => { document.setScene(shared); appliedScene = list.selectedIndex; });
-    }, 0);
-  };
-  for (const type of ['pointerdown', 'keydown']) globalThis.document.addEventListener(type, before, true);
-  for (const type of ['change', 'click', 'keyup', 'pointerup']) globalThis.document.addEventListener(type, after, true);
+  const viewMenu = panel.querySelector<HTMLElement>('#view-menu');
+  let menuIndex = -1;
+  function openViewMenu(index: number, x: number, y: number) {
+    const view = timeline.views[index];
+    if (!viewMenu || !view || typeof viewMenu.showPopover !== 'function') return;
+    menuIndex = index;
+    const time = timeline.viewTimes[index];
+    viewMenu.querySelector('.view-menu-title')!.textContent = `${view.name} — ${Math.floor(time / 60)}:${(time % 60).toFixed(1).padStart(4, '0')}`;
+    const own = viewMenu.ownerDocument;
+    const rows = describeScene(view.scene, sceneNames());
+    const note = viewMenu.querySelector<HTMLElement>('.view-menu-note')!;
+    note.hidden = document.sceneChanges && rows.length > 0;
+    note.textContent = !rows.length ? 'This view keeps no settings (Update gives it the current ones).' : 'Scene changes is off: the animation keeps the view as it is and does not apply these.';
+    const list = viewMenu.querySelector('.view-menu-settings')!;
+    list.replaceChildren(...rows.flatMap(({ name, value }) => {
+      const term = own.createElement('dt'), detail = own.createElement('dd');
+      term.textContent = name; detail.textContent = value; if (value === 'off' || value === 'none') detail.className = 'off';
+      return [term, detail];
+    }));
+    if (viewMenu.matches(':popover-open')) viewMenu.hidePopover();
+    viewMenu.style.left = '0px'; viewMenu.style.top = '0px';
+    viewMenu.showPopover();
+    const width = viewMenu.offsetWidth, height = viewMenu.offsetHeight, view_ = own.defaultView ?? globalThis.window;
+    viewMenu.style.left = `${Math.max(8, Math.min(view_.innerWidth - width - 8, x))}px`;
+    viewMenu.style.top = `${Math.max(8, Math.min(view_.innerHeight - height - 8, y))}px`;
+  }
+  const optionIndex = (target: EventTarget | null) => target instanceof Element && target.closest('option') ? (target.closest('option') as HTMLOptionElement).index : list.selectedIndex;
+  list.addEventListener('contextmenu', event => {
+    const index = optionIndex(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    // From the keyboard: beside the selected view.
+    const rect = (list.options[index] ?? list).getBoundingClientRect();
+    openViewMenu(index, event.clientX || rect.left + 24, event.clientY || rect.bottom);
+  });
+  // A long press on a phone (where there is no context menu of the browser's).
+  let pressTimer: ReturnType<typeof setTimeout> | undefined, pressAt: { x: number; y: number } | undefined;
+  list.addEventListener('pointerdown', event => {
+    if (event.pointerType !== 'touch') return;
+    const index = optionIndex(event.target); pressAt = { x: event.clientX, y: event.clientY };
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => { if (index >= 0 && pressAt) openViewMenu(index, pressAt.x, pressAt.y); }, 550);
+  });
+  const cancelPress = (event: PointerEvent) => { if (event.type !== 'pointermove' || pressAt && Math.hypot(event.clientX - pressAt.x, event.clientY - pressAt.y) > 10) { clearTimeout(pressTimer); pressAt = undefined; } };
+  for (const type of ['pointerup', 'pointercancel', 'pointermove'] as const) list.addEventListener(type, cancelPress);
+  viewMenu?.addEventListener('click', event => {
+    const action = (event.target as Element).closest<HTMLElement>('[data-action]')?.dataset.action;
+    if (!action) return;
+    viewMenu.hidePopover();
+    if (action === 'close' || menuIndex < 0 || menuIndex >= timeline.views.length) return;
+    list.selectedIndex = menuIndex;
+    if (action === 'go') select();
+    else panel.querySelector<HTMLButtonElement>(action === 'edit' ? '#presentation-edit' : '#presentation-update')?.click();
+  });
+  /*
+   * To all views…: the settings set now that some view has otherwise, each to tick, given to every
+   * view (Mark and Update take them for one view; this for all at once).
+   */
+  const allDialog = globalThis.document.querySelector<HTMLDialogElement>('#scene-all-dialog');
+  const sceneNames = () => ({
+    label: (mode: string) => globalThis.document.querySelector<HTMLOptionElement>(`#station-label option[value="${mode}"]`)?.textContent ?? mode,
+    layer: (id: string) => host.layerName?.(id) ?? id,
+  });
+  let allRows: ReturnType<typeof differingScene> = [];
+  globalThis.document.querySelector('#presentation-all')?.addEventListener('click', () => {
+    if (!allDialog || !document.count) return;
+    allRows = differingScene(document.views().map(view => view.scene), captureSceneSettings(), sceneNames());
+    const own = allDialog.ownerDocument, body = allDialog.querySelector('.scene-all-list')!;
+    allDialog.querySelector<HTMLElement>('.scene-all-none')!.hidden = allRows.length > 0;
+    body.replaceChildren(...allRows.map((row, index) => {
+      const label = own.createElement('label'), box = own.createElement('input'), text = own.createElement('span');
+      box.type = 'checkbox'; box.value = String(index);
+      text.innerHTML = '<b></b> <span class="now"></span><br/><small></small>';
+      text.querySelector('b')!.textContent = row.name; text.querySelector('.now')!.textContent = `→ ${row.value}`;
+      text.querySelector('small')!.textContent = `views now: ${row.views}`;
+      label.append(box, text); return label;
+    }));
+    allDialog.querySelector<HTMLButtonElement>('button[value=apply]')!.disabled = !allRows.length;
+    allDialog.showModal();
+  });
+  allDialog?.addEventListener('close', () => {
+    if (allDialog.returnValue !== 'apply') return;
+    const current = captureSceneSettings();
+    const keys = Array.from(allDialog.querySelectorAll<HTMLInputElement>('.scene-all-list input:checked')).flatMap(box => allRows[Number(box.value)]?.keys ?? []);
+    if (keys.length) mutate(() => { document.setScene(sceneValues(current, keys)); });
+  });
   rebuild();
   return { player, loadFile, refresh, toggle, timeline: () => timeline, resetScene() { appliedScene = -1; },
     /** Rebuild the timeline (after a speed change), keeping the selected view. */
