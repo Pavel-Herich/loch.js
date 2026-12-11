@@ -31,10 +31,7 @@ export function captureSceneSettings(): Record<string, string> {
     const control = document.querySelector<HTMLInputElement>(`#${type}-opacity`);
     if (control) result[`scene-${type}-opacity`] = String(Number(control.value) / 100);
   }
-  const label = document.querySelector<HTMLSelectElement>('#station-label')!.value;
-  result['scene-vis-labels'] = String(label !== 'none');
-  result['scene-label-comment'] = String(label === 'comments'); result['scene-label-altitude'] = String(label === 'altitude');
-  result['scene-label-name'] = String(['number', 'short', 'full'].includes(label)); result['scene-label-survey'] = String(['short', 'full'].includes(label));
+  Object.assign(result, labelSettings(document.querySelector<HTMLSelectElement>('#station-label')!.value));
   result['scene-color-mode'] = '1';
   result['scene-color-apply-centerline'] = String(document.querySelector<HTMLSelectElement>('#centreline-color')!.value === 'altitude');
   for (const control of extras) result[extraKey(control)] = control.capture();
@@ -47,6 +44,11 @@ function setControl(id: string, value: string | boolean) {
   if (!changed) return;
   if (typeof value === 'boolean') (element as HTMLInputElement).checked = value; else element.value = value;
   element.dispatchEvent(new Event(id.endsWith('-opacity') ? 'input' : 'change', { bubbles: true }));
+}
+/** A station-label mode (the select's value) as a view keeps it. */
+export function labelSettings(label: string): Record<string, string> {
+  return { 'scene-vis-labels': String(label !== 'none'), 'scene-label-comment': String(label === 'comments'), 'scene-label-altitude': String(label === 'altitude'),
+    'scene-label-name': String(['number', 'short', 'full'].includes(label)), 'scene-label-survey': String(['short', 'full'].includes(label)) };
 }
 /** The station-label mode (the select's value) a view's settings ask for; undefined when they ask for none this app has. */
 export function labelModeOf(settings: Record<string, string>) {
@@ -129,51 +131,80 @@ export function snapshotPresentationControls() {
   return () => { for (const [id, value] of values) setControl(id, value); for (const [control, value] of extraValues) control.apply(value); };
 }
 
-/** Names for the context menu's list: station-label modes and map layers by their ids. */
-export type SceneNames = { label?(mode: string): string; layer?(id: string): string };
+/** Names for the context menu's list: station-label modes and map layers (by their ids, and all there are). */
+export type SceneNames = { label?(mode: string): string; labels?: [string, string][]; layer?(id: string): string; layers?: [string, string][] };
+/** How a row of a view's settings is changed in its menu, and the value it has. */
+export type SceneControl =
+  | { type: 'toggle'; value: boolean }
+  | { type: 'select'; value: string; options: [string, string][] }
+  | { type: 'range'; value: number; min: number; max: number; step: number; unit: string }
+  | { type: 'maps'; value: [string, number][]; options: [string, string][] };
+export type SceneValue = boolean | string | number | [string, number][];
+/** A setting a view keeps: its name, its value in words, its attributes, and how to change it (the attributes a new value gives). */
+export type SceneRow = { name: string; value: string; keys: string[]; control?: SceneControl; set?(value: SceneValue): Record<string, string> };
+const LABEL_MODES: [string, string][] = [['none', '(None)'], ['number', 'Number'], ['short', 'Short'], ['full', 'Full'], ['altitude', 'Altitude'], ['comments', 'Comments']];
 /**
- * A view's kept settings as rows of a list (name, value), in the order of the menus: what the view
- * shows with Scene changes. Settings the view does not keep are left out.
+ * A view's kept settings as rows of a list, in the order of the menus: what the view shows with
+ * Scene changes. Settings the view does not keep are left out.
  */
-export type SceneRow = { name: string; value: string; keys: string[] };
 export function describeScene(settings: Record<string, string>, names: SceneNames = {}): SceneRow[] {
   const rows: SceneRow[] = [];
-  const add = (name: string, value: string, keys: string[]) => rows.push({ name, value, keys });
-  const onOff = (name: string, key: string) => { if (settings[key] !== undefined) add(name, truth(settings[key]) ? 'on' : 'off', [key]); };
-  const percent = (value: string | undefined) => `${Math.round(Math.max(0, Math.min(1, Number(value ?? 1) || 0)) * 100)} %`;
+  const add = (row: SceneRow) => rows.push(row);
+  const onOff = (name: string, key: string) => {
+    if (settings[key] === undefined) return;
+    const on = truth(settings[key]);
+    add({ name, value: on ? 'on' : 'off', keys: [key], control: { type: 'toggle', value: on }, set: value => ({ [key]: String(Boolean(value)) }) });
+  };
+  const fraction = (value: string | undefined) => Math.max(0, Math.min(1, Number(value ?? 1) || 0));
+  const percent = (value: string | undefined) => `${Math.round(fraction(value) * 100)} %`;
   onOff('Walls', 'scene-vis-walls');
   onOff('Centreline', 'scene-vis-centerline');
   onOff('Underground shots', 'scene-vis-centerline-cave'); onOff('Surface shots', 'scene-vis-centerline-surface');
   onOff('Splays', 'scene-vis-centerline-splay'); onOff('Duplicates', 'scene-vis-centerline-duplicate');
   if (settings['scene-color-apply-centerline'] !== undefined || settings['scene-color-mode'] !== undefined) {
-    const mode = settings['scene-color-mode'];
-    add('Centreline colour', mode !== undefined && mode !== '0' && mode !== '1' ? 'as in Loch' : mode === '0' || settings['scene-color-apply-centerline'] !== undefined && !truth(settings['scene-color-apply-centerline']) ? 'one colour' : 'altitude',
-      ['scene-color-mode', 'scene-color-apply-centerline']);
+    const mode = settings['scene-color-mode'], loch = mode !== undefined && mode !== '0' && mode !== '1';
+    const altitude = !(mode === '0' || settings['scene-color-apply-centerline'] !== undefined && !truth(settings['scene-color-apply-centerline']));
+    add({ name: 'Centreline colour', value: loch ? 'as in Loch' : altitude ? 'altitude' : 'one colour', keys: ['scene-color-mode', 'scene-color-apply-centerline'],
+      control: { type: 'select', value: loch ? '' : altitude ? 'altitude' : 'default', options: [...loch ? [['', 'as in Loch'] as [string, string]] : [], ['altitude', 'altitude'], ['default', 'one colour']] },
+      set: value => ({ 'scene-color-mode': '1', 'scene-color-apply-centerline': String(value === 'altitude') }) });
   }
   onOff('Station dots', 'scene-vis-centerline-station'); onOff('Entrances', 'scene-vis-centerline-entrance'); onOff('Fixed points', 'scene-vis-centerline-fix');
   if (Object.keys(settings).some(key => key === 'scene-vis-labels' || key.startsWith('scene-label-'))) {
-    const mode = labelModeOf(settings);
-    add('Station labels', mode === undefined ? 'as in Loch' : mode === 'none' ? 'none' : names.label?.(mode) ?? mode,
-      ['scene-vis-labels', 'scene-label-comment', 'scene-label-altitude', 'scene-label-name', 'scene-label-survey']);
+    const mode = labelModeOf(settings), options = names.labels ?? LABEL_MODES;
+    add({ name: 'Station labels', value: mode === undefined ? 'as in Loch' : mode === 'none' ? 'none' : names.label?.(mode) ?? mode,
+      keys: ['scene-vis-labels', 'scene-label-comment', 'scene-label-altitude', 'scene-label-name', 'scene-label-survey'],
+      control: { type: 'select', value: mode ?? '', options: mode === undefined ? [['', 'as in Loch'], ...options] : options },
+      set: value => labelSettings(String(value)) });
   }
   if (settings['scene-vis-surface'] !== undefined) {
-    add('Surface', !truth(settings['scene-vis-surface']) ? 'off'
-      : truth(settings['scene-surface-transparency'] ?? 'false') ? `transparent, opacity ${percent(settings['scene-surface-opacity'])}` : 'opaque',
-    ['scene-vis-surface', 'scene-surface-transparency', 'scene-surface-opacity']);
+    const on = truth(settings['scene-vis-surface']), transparent = truth(settings['scene-surface-transparency'] ?? 'false');
+    add({ name: 'Surface', value: !on ? 'off' : transparent ? `transparent, opacity ${percent(settings['scene-surface-opacity'])}` : 'opaque',
+      keys: ['scene-vis-surface', 'scene-surface-transparency', 'scene-surface-opacity'],
+      control: { type: 'select', value: !on ? 'off' : transparent ? 'transparent' : 'opaque', options: [['off', 'off'], ['opaque', 'opaque'], ['transparent', 'transparent']] },
+      set: (value): Record<string, string> => value === 'off' ? { 'scene-vis-surface': 'false' } : { 'scene-vis-surface': 'true', 'scene-surface-transparency': String(value === 'transparent') } });
+    if (on && transparent) add({ name: 'Surface opacity', value: percent(settings['scene-surface-opacity']), keys: ['scene-surface-opacity'],
+      control: { type: 'range', value: Math.round(fraction(settings['scene-surface-opacity']) * 100), min: 0, max: 100, step: 5, unit: ' %' },
+      set: value => ({ 'scene-surface-opacity': String(Number(value) / 100) }) });
   }
   onOff('Nearest layer only', 'scene-lochjs-surface-nearest'); onOff('Opaque underside', 'scene-lochjs-surface-opaque-underside');
   onOff('Image overlay', 'scene-surface-texture');
   const brightness = settings['scene-lochjs-surface-brightness'];
-  if (brightness !== undefined) { const value = Math.round(Number(brightness) || 0); add('Image brightness', `${value > 0 ? '+' : ''}${value} %`, ['scene-lochjs-surface-brightness']); }
+  if (brightness !== undefined) {
+    const value = Math.round(Number(brightness) || 0);
+    add({ name: 'Image brightness', value: `${value > 0 ? '+' : ''}${value} %`, keys: ['scene-lochjs-surface-brightness'],
+      control: { type: 'range', value, min: -50, max: 100, step: 5, unit: ' %' }, set: next => ({ 'scene-lochjs-surface-brightness': String(Number(next)) }) });
+  }
   const maps = settings['scene-lochjs-maps'];
-  if (maps !== undefined) add('Map layers', maps.split(',').filter(Boolean).map(item => {
-    const [id, opacity] = item.split(':');
-    return `${names.layer?.(id) ?? id} ${percent(opacity)}`;
-  }).join(', ') || 'none', ['scene-lochjs-maps']);
+  if (maps !== undefined) {
+    const layers = maps.split(',').filter(Boolean).map(item => { const [id, opacity] = item.split(':'); return [id, fraction(opacity)] as [string, number]; });
+    add({ name: 'Map layers', value: layers.map(([id, opacity]) => `${names.layer?.(id) ?? id} ${Math.round(opacity * 100)} %`).join(', ') || 'none', keys: ['scene-lochjs-maps'],
+      control: { type: 'maps', value: layers, options: names.layers ?? [] },
+      set: value => ({ 'scene-lochjs-maps': (value as [string, number][]).filter(([, opacity]) => opacity > 0).map(([id, opacity]) => `${id}:${opacity}`).join(',') }) });
+  }
   onOff('SHP points', 'scene-lochjs-shp'); onOff('Field objects', 'scene-lochjs-objects'); onOff('LiDAR candidates', 'scene-lochjs-candidates');
   onOff('Bounding box', 'scene-vis-bbox'); onOff('Indicators', 'scene-vis-indicators');
   if (settings['scene-walls-transparency'] !== undefined || settings['scene-walls-opacity'] !== undefined)
-    add('Wall transparency', `${truth(settings['scene-walls-transparency'] ?? 'false') ? `on, opacity ${percent(settings['scene-walls-opacity'])}` : 'off'} (kept for Loch)`, ['scene-walls-transparency', 'scene-walls-opacity']);
+    add({ name: 'Wall transparency', value: `${truth(settings['scene-walls-transparency'] ?? 'false') ? `on, opacity ${percent(settings['scene-walls-opacity'])}` : 'off'} (kept for Loch)`, keys: ['scene-walls-transparency', 'scene-walls-opacity'] });
   return rows;
 }
 
@@ -183,7 +214,7 @@ export function describeScene(settings: Record<string, string>, names: SceneName
  */
 export function differingScene(views: readonly Record<string, string>[], current: Record<string, string>, names: SceneNames = {}) {
   const viewRows = views.map(view => new Map(describeScene(view, names).map(row => [row.name, row])));
-  return describeScene(current, names).filter(row => !row.name.startsWith('Wall transparency')).flatMap(row => {
+  return describeScene(current, names).filter(row => row.set && row.name !== 'Surface opacity').flatMap(row => {
     const values = viewRows.map(rows => rows.get(row.name)?.value);
     const differing = row.keys.some(key => views.some(view => view[key] !== undefined && view[key] !== current[key]));
     if (!differing) return [];

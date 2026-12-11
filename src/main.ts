@@ -1037,7 +1037,10 @@ type MapLayerState = {
   shown?: Map<string, { zoom: number; pixels: number; loading?: AbortController; canvas?: HTMLCanvasElement; missing?: number; retries?: number }>;
   /** Map files: where their tiles come from. */
   source?: TileSource;
+  /** On-demand layers in a film or playback: the pieces and zooms for all of it, kept the whole time. */
+  plan?: PlannedPiece[];
 };
+type PlannedPiece = { key: string; extent: [number, number, number, number]; distance: number; zoom: number };
 // Map files added earlier (MBTiles) join the layers, under the geological map.
 for (const map of localMaps()) UNDERLAY_SERVICES.splice(UNDERLAY_SERVICES.findIndex(service => service.id === 'geology'), 0, localService(map));
 /** A layer of the user's own: base maps after the other base maps, overlays under the geological map. */
@@ -2306,42 +2309,71 @@ addEventListener('resize', fitCredits);
  */
 /** A piece of an on-demand layer: its zoom, texture size, the load under way, and the map it shows. */
 type ShownPiece = { zoom: number; pixels: number; loading?: AbortController; canvas?: HTMLCanvasElement; missing?: number; retries?: number };
-function refreshOnDemand(id: string) {
-  const state = mapLayers.get(id)!, service = UNDERLAY_SERVICES.find(item => item.id === id)!;
-  const shown = state.shown, request = state.request;
-  if (!state.on || !shown || !request || service.kind !== 'xyz') return;
-  const height = canvas.clientHeight, extent = surfaceScene.extent();
-  if (!height || !extent) return;
-  camera.updateMatrixWorld();
-  const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+/** The ground size of an on-demand layer's tiles at the model, and the pixels a piece takes at a zoom. */
+function onDemandGeometry(service: XyzService) {
+  const extent = surfaceScene.extent();
+  if (!extent) return undefined;
   const [latitude] = sjtskToWgs84((extent[0] + extent[2]) / 2, (extent[1] + extent[3]) / 2);
-  const tile = tileTemplate(service).size, minZoom = service.minZoom ?? 1;
-  const maxSide = Math.min(renderer.capabilities.maxTextureSize, isCoarse() ? 2048 : 4096), budget = isCoarse() ? 12e6 : 40e6;
-  // Texture pixels per screen pixel: device pixels, but not more than two per CSS pixel.
-  const density = Math.min(globalThis.devicePixelRatio || 1, 2);
-  const perspective = camera instanceof THREE.PerspectiveCamera;
+  const tile = tileTemplate(service).size;
   const size = (piece: { extent: [number, number, number, number] }, zoom: number) => {
     const ground = tileGround(latitude, tile, zoom);
     return { width: Math.max(16, Math.round((piece.extent[2] - piece.extent[0]) / ground)), height: Math.max(16, Math.round((piece.extent[3] - piece.extent[1]) / ground)) };
   };
-  const wanted = surfaceScene.pieceBoxes().filter(piece => frustum.intersectsBox(piece.box)).map(piece => {
-    const distance = Math.max(1, piece.box.distanceToPoint(camera.position));
-    const screen = perspective ? distance * 2 * Math.tan(THREE.MathUtils.degToRad((camera as THREE.PerspectiveCamera).getEffectiveFOV()) / 2) / height
-      : ((camera as THREE.OrthographicCamera).top - (camera as THREE.OrthographicCamera).bottom) / (camera as THREE.OrthographicCamera).zoom / height;
-    let zoom = Math.max(minZoom, Math.min(service.maxZoom, Math.ceil(Math.log2(tileGround(latitude, tile, 0) / (screen / density)) - .05)));
-    // Offline layers stay within the zooms kept on the device: always for Mapy.com (its tiles cost
-    // credits), for the free ZBGIS only without a signal (online it loads sharper as the view needs).
-    if (state.highest && (service.apiKey || globalThis.navigator?.onLine === false)) zoom = Math.max(state.low ?? minZoom, Math.min(zoom, state.highest.get(piece.key) ?? zoom));
-    while (zoom > minZoom && Math.max(size(piece, zoom).width, size(piece, zoom).height) > maxSide) zoom--;
-    return { ...piece, distance, zoom };
-  }).sort((a, b) => a.distance - b.distance);
+  return { latitude, tile, size };
+}
+/**
+ * The pieces of an on-demand layer the cameras see and the zoom each needs: the sharpest any of them
+ * needs (height: the picture's height in pixels, density: texture pixels per one of them), within
+ * the memory budget, the farthest coarser first.
+ */
+function planOnDemand(id: string, cameras: THREE.Camera[], height: number, density: number): PlannedPiece[] {
+  const state = mapLayers.get(id)!, service = UNDERLAY_SERVICES.find(item => item.id === id)!;
+  if (service.kind !== 'xyz') return [];
+  const geometry = onDemandGeometry(service);
+  if (!geometry || !height) return [];
+  const { latitude, tile, size } = geometry, minZoom = service.minZoom ?? 1;
+  const maxSide = Math.min(renderer.capabilities.maxTextureSize, isCoarse() ? 2048 : 4096), budget = isCoarse() ? 12e6 : 40e6;
+  const planned = new Map<string, PlannedPiece>();
+  for (const view of cameras) {
+    view.updateMatrixWorld();
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse));
+    const perspective = view instanceof THREE.PerspectiveCamera;
+    for (const piece of surfaceScene.pieceBoxes()) {
+      if (!frustum.intersectsBox(piece.box)) continue;
+      const distance = Math.max(1, piece.box.distanceToPoint(view.position));
+      const screen = perspective ? distance * 2 * Math.tan(THREE.MathUtils.degToRad((view as THREE.PerspectiveCamera).getEffectiveFOV()) / 2) / height
+        : ((view as THREE.OrthographicCamera).top - (view as THREE.OrthographicCamera).bottom) / (view as THREE.OrthographicCamera).zoom / height;
+      let zoom = Math.max(minZoom, Math.min(service.maxZoom, Math.ceil(Math.log2(tileGround(latitude, tile, 0) / (screen / density)) - .05)));
+      // Offline layers stay within the zooms kept on the device: always for Mapy.com (its tiles cost
+      // credits), for the free ZBGIS only without a signal (online it loads sharper as the view needs).
+      if (state.highest && (service.apiKey || globalThis.navigator?.onLine === false)) zoom = Math.max(state.low ?? minZoom, Math.min(zoom, state.highest.get(piece.key) ?? zoom));
+      while (zoom > minZoom && Math.max(size(piece, zoom).width, size(piece, zoom).height) > maxSide) zoom--;
+      const kept = planned.get(piece.key);
+      if (!kept) planned.set(piece.key, { key: piece.key, extent: piece.extent, distance, zoom });
+      else { kept.zoom = Math.max(kept.zoom, zoom); kept.distance = Math.min(kept.distance, distance); }
+    }
+  }
+  const wanted = [...planned.values()].sort((a, b) => a.distance - b.distance);
   // Within the memory budget: the farthest pieces get coarser first.
   const total = () => wanted.reduce((sum, piece) => { const s = size(piece, piece.zoom); return sum + s.width * s.height; }, 0);
-  for (let guard = 0; total() > budget && guard < 400; guard++) {
+  for (let guard = 0; total() > budget && guard < 2000; guard++) {
     const farthest = [...wanted].reverse().find(piece => piece.zoom > minZoom);
     if (!farthest) break;
     farthest.zoom--;
   }
+  return wanted;
+}
+function refreshOnDemand(id: string) {
+  const state = mapLayers.get(id)!, service = UNDERLAY_SERVICES.find(item => item.id === id)!;
+  const shown = state.shown, request = state.request;
+  if (!state.on || !shown || !request || service.kind !== 'xyz') return;
+  const geometry = onDemandGeometry(service);
+  if (!geometry) return;
+  const { size } = geometry, minZoom = service.minZoom ?? 1, budget = isCoarse() ? 12e6 : 40e6;
+  // Texture pixels per screen pixel: device pixels, but not more than two per CSS pixel. A film or
+  // playback keeps the pieces planned for all of it, so its map never changes on the way.
+  const wanted = state.plan ?? planOnDemand(id, [camera], canvas.clientHeight, Math.min(globalThis.devicePixelRatio || 1, 2));
+  if (!wanted.length && !state.plan) return;
   const visible = new Set(wanted.map(piece => piece.key));
   // Pieces out of view keep their map until memory runs short; the farthest go first.
   let held = [...shown.values()].reduce((sum, piece) => sum + piece.pixels, 0);
@@ -3640,6 +3672,7 @@ const presentation = initializePresentation({
   }),
   redraw: () => redrawView(),
   layerName: id => UNDERLAY_SERVICES.find(service => service.id === id)?.title ?? id,
+  layers: () => UNDERLAY_SERVICES.map(service => [service.id, service.title] as [string, string]),
   pickPath: (kind, start) => new Promise(resolve => {
     labelPick?.(); labelPick = undefined;
     if (pathPick) endPathPick(false);
@@ -3667,7 +3700,13 @@ const presentation = initializePresentation({
       const checkbox = document.querySelector<HTMLInputElement>('#autorotate')!;
       if (checkbox.checked) { checkbox.checked = false; checkbox.dispatchEvent(new Event('change')); }
       controls.minPolarAngle = 0; controls.maxPolarAngle = Math.PI;
-    } else { endSceneFades(); controls.minPolarAngle = 0; controls.maxPolarAngle = Math.PI; controls.update(); setTiltLocked(controls, lockTilt.checked); }
+      // The map for the whole animation at once (loading while it plays), so it does not change on the way.
+      const timeline = presentation.timeline(), aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+      if (timeline.views.length && [...mapLayers.values()].some(state => state.on && state.shown)) {
+        const count = Math.max(1, Math.ceil(timeline.duration * 4));
+        planMaps(sampledCameras(count, index => presentationCamera(timeline.sample(index / 4), worldOrigin, aspect, camera)), canvas.clientHeight, Math.min(globalThis.devicePixelRatio || 1, 2));
+      }
+    } else { endSceneFades(); endMapPlans(); controls.minPolarAngle = 0; controls.maxPolarAngle = Math.PI; controls.update(); setTiltLocked(controls, lockTilt.checked); }
     autorotate.resetTime();
   },
   error(error, file) { menus.expand(); showLoadError(status, error, { phase: 'Reading animation', ...(file ? { file } : { source: 'Animation' }) }); },
@@ -3785,6 +3824,53 @@ async function mapsSettled(signal: AbortSignal, timeout = 20000) {
   const busy = () => viewLoading > 0 || [...mapLayers].some(([id, state]) => state.on && !state.shown && loadsForView(id));
   while (busy() && performance.now() < until) { signal.throwIfAborted(); await new Promise(resolve => setTimeout(resolve, 100)); }
 }
+/**
+ * A film or playback: every on-demand map layer gets at once the pieces and zooms all its cameras
+ * need and keeps them, so the map does not change while the camera travels (sharper tiles arriving
+ * mid-shot). A layer switched on by a view's scene gets its plan when it comes on.
+ */
+let planCameras: THREE.Camera[] | undefined, planHeight = 0, planDensity = 1;
+function planMaps(cameras: THREE.Camera[], height: number, density: number) {
+  planCameras = cameras; planHeight = height; planDensity = density;
+  for (const [id, state] of mapLayers) if (state.on && state.shown) { state.plan = planOnDemand(id, cameras, height, density); refreshOnDemand(id); }
+}
+/** Layers on now without a plan (switched on by a view's scene) get one; true when any did. */
+function planNewMaps() {
+  if (!planCameras) return false;
+  let planned = false;
+  for (const [id, state] of mapLayers) if (state.on && state.shown && !state.plan) { state.plan = planOnDemand(id, planCameras, planHeight, planDensity); refreshOnDemand(id); planned = true; }
+  return planned;
+}
+function endMapPlans() {
+  planCameras = undefined;
+  for (const [id, state] of mapLayers) if (state.plan) { state.plan = undefined; if (state.on && state.shown) refreshOnDemand(id); }
+}
+/** Up to `most` cameras of an animation, evenly over its frames. */
+function sampledCameras(count: number, camera: (index: number) => THREE.Camera, most = 300) {
+  const step = Math.max(1, Math.ceil(count / most)), cameras: THREE.Camera[] = [];
+  for (let index = 0; index < count; index += step) cameras.push(camera(index));
+  if ((count - 1) % step) cameras.push(camera(count - 1));
+  return cameras;
+}
+/**
+ * The near plane as far out as nothing can be nearer: half the way to the model's box (which takes in
+ * the terrain), or a tenth of the height above the terrain when the camera is over it within the box.
+ * The depth buffer then has its precision where the model is, so cave walls where they meet the
+ * surface do not flicker between the two from frame to frame (a near plane at a ten-thousandth of
+ * the model left a few kilometres away only about half a metre to tell them apart).
+ */
+const nearSphere = new THREE.Sphere();
+function fitNearPlane(view: THREE.Camera) {
+  if (!(view instanceof THREE.PerspectiveCamera) || activeBox.isEmpty()) return;
+  const least = Math.max(activeBox.getBoundingSphere(nearSphere).radius / 10000, .001);
+  let nearest = activeBox.distanceToPoint(view.position) * .5;
+  if (!nearest) {
+    const ground = terrainHeight(view.position.x + worldOrigin.x, view.position.y + worldOrigin.y), height = view.position.z + worldOrigin.z;
+    if (ground !== undefined && height > ground) nearest = (height - ground) * .1;
+  }
+  const near = Math.max(least, Math.min(nearest, view.far / 1000));
+  if (Math.abs(near - view.near) > near * 1e-3) { view.near = near; view.updateProjectionMatrix(); }
+}
 const onDemandLayers = () => [...mapLayers].filter(([, state]) => state.on && state.shown).map(([id]) => id);
 const scaleIndicator = document.querySelector<HTMLElement>('#scale-indicator')!;
 const saveImageButton = document.querySelector<HTMLButtonElement>('#save-image')!;
@@ -3856,7 +3942,7 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
     drawOverlays();
   };
   // A film's map layers load for its camera about once a second of film (and at each view).
-  let filmFrames = 0, refreshEvery = 1;
+  let filmFrames = 0;
   /** A frame drawn now; its indicators come in `image` a little later (a film draws its next frame meanwhile). */
   const filmFrame = async (view: ViewCamera, target = originalTarget, sceneIndex = -1, nextIndex = sceneIndex, blend = 0): Promise<{ image: Promise<HTMLCanvasElement> }> => {
     signal.throwIfAborted();
@@ -3864,11 +3950,13 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
     if (changed) { applySceneSettings(timeline.views[sceneIndex].scene); exportScene = sceneIndex; }
     if (timeline.sceneChanges && sceneIndex >= 0 && nextIndex !== sceneIndex) blendSceneSettings(timeline.views[sceneIndex].scene, timeline.views[nextIndex].scene, blend);
     camera = view; controls.target.copy(target);
-    lighting.updateCamera(); surfaceScene.updateCamera(camera.position);
+    lighting.updateCamera(); fitNearPlane(camera); surfaceScene.updateCamera(camera.position);
     water.show(presentation.effectsAt(filmSeconds), filmSeconds ?? presentation.waterClock(performance.now() / 1000), worldOrigin, terrainHeight, waterOcclusion());
-    if (imageDialog.animation() && (changed || filmFrames++ % refreshEvery === 0) && [...mapLayers.values()].some(state => state.on)) {
-      for (const id of onDemandLayers()) refreshOnDemand(id);
-      await mapsSettled(signal);
+    // A film waits for its map: all of it before the first frame, a layer a view switches on before
+    // that view's frames, and a piece still loading (asked again) before the frame it shows in.
+    if (imageDialog.animation() && [...mapLayers.values()].some(state => state.on)) {
+      const fresh = planNewMaps(), first = filmFrames++ === 0;
+      if (fresh || changed || first || viewLoading > 0) await mapsSettled(signal, first ? 180000 : 60000);
     }
     // As on screen: the walls the view would draw for this camera (its Detail setting), in one pass.
     // Otherwise every batch at full detail, one after another; a film keeps their geometry on the
@@ -3899,7 +3987,8 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
       };
       const target = controls.target.clone(), direction = autorotate.direction, settings = { ...imageDialog.animationSettings(), water: presentation.hasWater() };
       if (timeline.views.length) {
-        const schedule = timeline.frames(settings.fps); refreshEvery = Math.max(1, Math.round(settings.fps));
+        const schedule = timeline.frames(settings.fps), aspect = size.width / size.height;
+        planMaps(sampledCameras(schedule.count, index => presentationCamera(timeline.sample(schedule.time(index)), worldOrigin, aspect, originalCamera)), size.height, 1);
         return await encodeAnimation(size, index => {
           const pose = timeline.sample(filmSeconds = schedule.time(index));
           return filmFrame(presentationCamera(pose, worldOrigin, size.width / size.height, originalCamera), new THREE.Vector3(...pose.center).sub(worldOrigin), pose.sceneIndex, pose.nextIndex, pose.blend);
@@ -3907,15 +3996,16 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
       }
       // No views: one turn round the rotation centre in the autorotation's direction.
       const period = autorotate.period;
-      refreshEvery = Math.max(1, Math.round(settings.fps));
-      return await encodeAnimation(size, index => filmFrame(animationCamera(originalCamera, target, size, index, direction, settings.fps, period)), signal, imageDialog.progress, settings, Math.max(1, Math.round(period * settings.fps)));
+      const turn = Math.max(1, Math.round(period * settings.fps));
+      planMaps(sampledCameras(turn, index => animationCamera(originalCamera, target, size, index, direction, settings.fps, period)), size.height, 1);
+      return await encodeAnimation(size, index => filmFrame(animationCamera(originalCamera, target, size, index, direction, settings.fps, period)), signal, imageDialog.progress, settings, turn);
     }
     const image = await frame(imageCamera(originalCamera, size));
     try { return await (imageDialog.format() === 'jpg' ? canvasJpeg(image) : canvasPng(image)); } finally { image.width = 0; image.height = 0; }
   } finally {
     presentationGuides.group.visible = guidesVisible; filmSeconds = undefined;
     if (imageDialog.animation()) for (const mesh of largeScene?.geometryBatches() ?? []) mesh.geometry.dispose();
-    endSceneFades(); restoreScene(); restoreBackground?.(); restoreLayout(); wakeLock.dispose(); presentation.resetScene();
+    endSceneFades(); restoreScene(); endMapPlans(); restoreBackground?.(); restoreLayout(); wakeLock.dispose(); presentation.resetScene();
     camera = originalCamera; lighting.updateCamera(); exportRendering = false; autorotate.resetTime(); presentation.player.resetTime(); invalidateView();
     if (onCanvas) { renderer.setPixelRatio(viewRatio); resize(); }
   }
@@ -3945,7 +4035,7 @@ function frame(time = performance.now()) {
   if (presentation.player.playing) {
     presentation.player.update(time, suspended);
     // The camera moves without the controls: map layers load for it about once a second.
-    if (time - mapsRefreshed > 1000) { mapsRefreshed = time; for (const id of onDemandLayers()) refreshOnDemand(id); }
+    if (time - mapsRefreshed > 1000) { mapsRefreshed = time; if (!planNewMaps() && !planCameras) for (const id of onDemandLayers()) refreshOnDemand(id); }
   }
   else autorotate.update(time, Boolean(largeWorker || (preparationPending && walls.visible) || document.hidden));
   if (presentationGuides.update(presentation.timeline(), worldOrigin, !presentation.player.playing && !largeWorker && !loadingLargeWalls && !activeBox.isEmpty())) invalidateView();
@@ -3986,7 +4076,7 @@ function frame(time = performance.now()) {
     sceneDirty = true;
   }
   if (sceneDirty) {
-    lighting.updateCamera();
+    lighting.updateCamera(); fitNearPlane(camera);
     const visible = walls.visible;
     if (!loadingLargeWalls) largeScene?.update(camera, detail.value === 'full');
     if (loadingLargeWalls) walls.visible = false;

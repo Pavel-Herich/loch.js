@@ -12,7 +12,7 @@ const effectDialogElement = () => globalThis.document.querySelector<HTMLDialogEl
 import type { PositionLabel } from './station-labels';
 import { PresentationTimeline, type PresentationPose } from './presentation-timeline';
 import { PresentationPlayer } from './presentation-player';
-import { applySceneSettings, blendSceneSettings, captureSceneSettings, describeScene, differingScene, sceneValues } from './presentation-scene';
+import { applySceneSettings, blendSceneSettings, captureSceneSettings, describeScene, differingScene, sceneValues, type SceneRow, type SceneValue } from './presentation-scene';
 import { initializeSaveFile } from './save-image';
 import { readPresentationXml } from './presentation-file';
 
@@ -31,8 +31,9 @@ type Host = { capture(): LxaCamera; walker(): boolean; apply(pose: PresentationP
   pickPath?(kind: 'rain' | 'flow', start?: AnimationEffect): Promise<{ points: [number, number, number][]; handles?: AnimationEffect['handles']; ground?: 'surface' | 'under' } | undefined>;
   /** The view must be drawn again (water paused or let run). */
   redraw?(): void;
-  /** A map layer's name by its id (for the list of a view's settings). */
-  layerName?(id: string): string };
+  /** A map layer's name by its id, and all the map layers there are (for the list of a view's settings). */
+  layerName?(id: string): string;
+  layers?(): [string, string][] };
 export function initializePresentation(host: Host) {
   let document = Presentation.create(), timeline = new PresentationTimeline([], true), filename = '', dirty = false, appliedScene = -1;
   const panel = globalThis.document.querySelector<HTMLDialogElement>('#presentation-panel')!;
@@ -482,31 +483,97 @@ export function initializePresentation(host: Host) {
    */
   const viewMenu = panel.querySelector<HTMLElement>('#view-menu');
   let menuIndex = -1;
-  function openViewMenu(index: number, x: number, y: number) {
-    const view = timeline.views[index];
-    if (!viewMenu || !view || typeof viewMenu.showPopover !== 'function') return;
-    menuIndex = index;
-    const time = timeline.viewTimes[index];
-    viewMenu.querySelector('.view-menu-title')!.textContent = `${view.name} — ${Math.floor(time / 60)}:${(time % 60).toFixed(1).padStart(4, '0')}`;
+  /** The list of a view's settings, each changed in place: the view keeps it, and the view shows it. */
+  function fillViewMenu() {
+    const view = timeline.views[menuIndex];
+    if (!viewMenu || !view) return;
     const own = viewMenu.ownerDocument;
+    const time = timeline.viewTimes[menuIndex];
+    viewMenu.querySelector('.view-menu-title')!.textContent = `${view.name} — ${Math.floor(time / 60)}:${(time % 60).toFixed(1).padStart(4, '0')}`;
     const rows = describeScene(view.scene, sceneNames());
     const note = viewMenu.querySelector<HTMLElement>('.view-menu-note')!;
     note.hidden = document.sceneChanges && rows.length > 0;
     note.textContent = !rows.length ? 'This view keeps no settings (Update gives it the current ones).' : 'Scene changes is off: the animation keeps the view as it is and does not apply these.';
+    function element(tag: 'input', props?: Record<string, unknown>): HTMLInputElement;
+    function element(tag: 'select', props?: Record<string, unknown>): HTMLSelectElement;
+    function element(tag: string, props?: Record<string, unknown>): HTMLElement;
+    function element(tag: string, props: Record<string, unknown> = {}): HTMLElement { return Object.assign(own.createElement(tag), props) as HTMLElement; }
     const list = viewMenu.querySelector('.view-menu-settings')!;
-    list.replaceChildren(...rows.flatMap(({ name, value }) => {
-      const term = own.createElement('dt'), detail = own.createElement('dd');
-      term.textContent = name; detail.textContent = value; if (value === 'off' || value === 'none') detail.className = 'off';
+    list.replaceChildren(...rows.flatMap(row => {
+      const term = element('dt', { textContent: row.name }), detail = element('dd');
+      const change = (value: SceneValue) => changeViewSetting(row, value);
+      const control = row.control;
+      if (!control || !row.set) { detail.textContent = row.value; if (row.value === 'off' || row.value === 'none') detail.className = 'off'; }
+      else if (control.type === 'toggle') {
+        const box = element('input', { type: 'checkbox', checked: control.value });
+        box.setAttribute('aria-label', row.name);
+        const text = element('span', { textContent: control.value ? 'on' : 'off', className: control.value ? '' : 'off' });
+        box.addEventListener('change', () => change(box.checked));
+        detail.append(element('label', { className: 'view-menu-toggle' }));
+        detail.firstElementChild!.append(box, text);
+      } else if (control.type === 'select') {
+        const select = element('select');
+        select.setAttribute('aria-label', row.name);
+        for (const [value, label] of control.options) select.append(element('option', { value, textContent: label, selected: value === control.value, disabled: value === '' }));
+        select.addEventListener('change', () => { if (select.value) change(select.value); });
+        detail.append(select);
+      } else if (control.type === 'range') {
+        const range = element('input', { type: 'range', min: String(control.min), max: String(control.max), step: String(control.step), value: String(control.value) });
+        range.setAttribute('aria-label', row.name);
+        const output = element('output', { textContent: `${control.value}${control.unit}` });
+        range.addEventListener('input', () => { output.textContent = `${range.value}${control.unit}`; });
+        range.addEventListener('change', () => change(Number(range.value)));
+        detail.append(range, output);
+      } else {
+        const layers = control.value.map(([id, opacity]) => [id, opacity] as [string, number]);
+        for (const [i, [id, opacity]] of layers.entries()) {
+          const line = element('div', { className: 'view-menu-map' });
+          const range = element('input', { type: 'range', min: '0', max: '100', step: '5', value: String(Math.round(opacity * 100)) });
+          const label = control.options.find(([option]) => option === id)?.[1] ?? id;
+          range.setAttribute('aria-label', `${label} opacity (0 takes it away)`);
+          const output = element('output', { textContent: `${range.value} %` });
+          range.addEventListener('input', () => { output.textContent = `${range.value} %`; });
+          range.addEventListener('change', () => { layers[i] = [id, Number(range.value) / 100]; change(layers); });
+          line.append(element('span', { textContent: label }), range, output);
+          detail.append(line);
+        }
+        const free = control.options.filter(([id]) => !layers.some(([layer]) => layer === id));
+        if (free.length) {
+          const add = element('select');
+          add.setAttribute('aria-label', 'Add a map layer');
+          add.append(element('option', { value: '', textContent: layers.length ? 'Add a layer…' : 'none — add a layer…' }), ...free.map(([value, label]) => element('option', { value, textContent: label })));
+          add.addEventListener('change', () => { if (add.value) change([...layers, [add.value, 1]]); });
+          detail.append(add);
+        } else if (!layers.length) detail.textContent = 'none';
+      }
       return [term, detail];
     }));
+  }
+  /** A setting changed in a view's menu: kept by the view (and saved with the animation), shown at that view. */
+  function changeViewSetting(row: SceneRow, value: SceneValue) {
+    const index = menuIndex, values = row.set?.(value);
+    if (!values || index < 0) return;
+    mutate(() => { document.setViewScene(index, values); return index; });
+    // The view as it now is: gone to (or shown again) with its settings.
+    list.selectedIndex = index; select();
+    fillViewMenu();
+  }
+  function openViewMenu(index: number, x: number, y: number) {
+    if (!viewMenu || !timeline.views[index] || typeof viewMenu.showPopover !== 'function') return;
+    menuIndex = index;
+    fillViewMenu();
+    const own = viewMenu.ownerDocument;
     if (viewMenu.matches(':popover-open')) viewMenu.hidePopover();
     viewMenu.style.left = '0px'; viewMenu.style.top = '0px';
     viewMenu.showPopover();
-    const width = viewMenu.offsetWidth, height = viewMenu.offsetHeight, view_ = own.defaultView ?? globalThis.window;
-    viewMenu.style.left = `${Math.max(8, Math.min(view_.innerWidth - width - 8, x))}px`;
-    viewMenu.style.top = `${Math.max(8, Math.min(view_.innerHeight - height - 8, y))}px`;
+    const width = viewMenu.offsetWidth, height = viewMenu.offsetHeight, window_ = own.defaultView ?? globalThis.window;
+    viewMenu.style.left = `${Math.max(8, Math.min(window_.innerWidth - width - 8, x))}px`;
+    viewMenu.style.top = `${Math.max(8, Math.min(window_.innerHeight - height - 8, y))}px`;
+    viewMenu.focus({ preventScroll: true });
   }
   const optionIndex = (target: EventTarget | null) => target instanceof Element && target.closest('option') ? (target.closest('option') as HTMLOptionElement).index : list.selectedIndex;
+  // A right press neither moves the selection nor leaves the list's text cursor behind.
+  list.addEventListener('mousedown', event => { if (event.button === 2) event.preventDefault(); });
   list.addEventListener('contextmenu', event => {
     const index = optionIndex(event.target);
     if (index < 0) return;
@@ -541,7 +608,9 @@ export function initializePresentation(host: Host) {
   const allDialog = globalThis.document.querySelector<HTMLDialogElement>('#scene-all-dialog');
   const sceneNames = () => ({
     label: (mode: string) => globalThis.document.querySelector<HTMLOptionElement>(`#station-label option[value="${mode}"]`)?.textContent ?? mode,
+    labels: Array.from(globalThis.document.querySelectorAll<HTMLOptionElement>('#station-label option')).map(option => [option.value, option.textContent ?? option.value] as [string, string]),
     layer: (id: string) => host.layerName?.(id) ?? id,
+    layers: host.layers?.() ?? [],
   });
   let allRows: ReturnType<typeof differingScene> = [];
   globalThis.document.querySelector('#presentation-all')?.addEventListener('click', () => {

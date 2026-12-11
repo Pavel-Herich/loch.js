@@ -211,6 +211,11 @@ export class Presentation {
       node.setAttribute(name, value);
     }
   }
+  /** These scene settings in one view. */
+  setViewScene(index: number, values: Record<string, string>) {
+    const node = this.elements[index];
+    if (node) for (const [name, value] of Object.entries(values)) node.setAttribute(name, value);
+  }
   /** These scene settings in every view. */
   setScene(values: Record<string, string>) {
     for (const node of this.elements) for (const [name, value] of Object.entries(values)) node.setAttribute(name, value);

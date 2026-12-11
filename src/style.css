@@ -616,3 +616,8 @@ button.used{background-color:#2f6f96!important;box-shadow:0 0 0 2px #8ed9ff,0 0 
 .scene-all-list{display:grid;gap:8px;margin:12px 0;max-height:50vh;overflow:auto}.scene-all-list label{display:flex;gap:10px;align-items:flex-start}
 .scene-all-list small{color:#b8ccd9}.scene-all-list .now{color:#8ed9ff}
 #scene-all-dialog .dialog-actions{display:flex;justify-content:flex-end;gap:8px}
+.view-menu{user-select:none;-webkit-user-select:none;caret-color:transparent}.view-menu:focus{outline:none}
+.view-menu-settings dt,.view-menu-settings dd{align-self:center}.view-menu-settings select{font:inherit;padding:1px 4px;border-radius:6px;border:1px solid #678599;background:#0f1c26;color:#eaf3ff}
+.view-menu-settings input[type=range]{width:110px;vertical-align:middle}.view-menu-settings output{margin-left:6px;font-variant-numeric:tabular-nums}
+.view-menu-toggle{display:inline-flex;align-items:center;gap:6px;cursor:pointer}.view-menu-toggle .off{color:#7f95a5}
+.view-menu-map{display:flex;align-items:center;gap:6px;margin-bottom:2px}.view-menu-map span{min-width:0;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

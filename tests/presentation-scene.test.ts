@@ -85,8 +85,19 @@ describe('a view\'s settings as a list', () => {
     const rows = describeScene({ 'scene-vis-walls': 'false', 'scene-vis-centerline': 'true', 'scene-vis-labels': 'true', 'scene-label-name': 'true', 'scene-label-survey': 'false',
       'scene-vis-surface': 'true', 'scene-surface-transparency': 'true', 'scene-surface-opacity': '0.5', 'scene-lochjs-maps': 'ortho:0.8', 'scene-lochjs-surface-brightness': '20' },
     { label: mode => mode === 'number' ? 'Number' : mode, layer: id => id === 'ortho' ? 'Orthophoto' : id });
-    expect(rows.map(row => [row.name, row.value])).toEqual([['Walls', 'off'], ['Centreline', 'on'], ['Station labels', 'Number'], ['Surface', 'transparent, opacity 50 %'], ['Image brightness', '+20 %'], ['Map layers', 'Orthophoto 80 %']]);
+    expect(rows.map(row => [row.name, row.value])).toEqual([['Walls', 'off'], ['Centreline', 'on'], ['Station labels', 'Number'], ['Surface', 'transparent, opacity 50 %'],
+      ['Surface opacity', '50 %'], ['Image brightness', '+20 %'], ['Map layers', 'Orthophoto 80 %']]);
     expect(rows[3].keys).toEqual(['scene-vis-surface', 'scene-surface-transparency', 'scene-surface-opacity']);
+  });
+  it('changes a setting as the view keeps it', () => {
+    const rows = describeScene({ 'scene-vis-walls': 'true', 'scene-vis-labels': 'false', 'scene-label-name': 'false', 'scene-vis-surface': 'true', 'scene-surface-transparency': 'false', 'scene-lochjs-maps': 'a:1,b:0.5' });
+    const row = (name: string) => rows.find(item => item.name === name)!;
+    expect(row('Walls').set!(false)).toEqual({ 'scene-vis-walls': 'false' });
+    expect(row('Station labels').set!('full')).toEqual({ 'scene-vis-labels': 'true', 'scene-label-comment': 'false', 'scene-label-altitude': 'false', 'scene-label-name': 'true', 'scene-label-survey': 'true' });
+    expect(row('Surface').set!('transparent')).toEqual({ 'scene-vis-surface': 'true', 'scene-surface-transparency': 'true' });
+    expect(row('Surface').set!('off')).toEqual({ 'scene-vis-surface': 'false' });
+    expect(row('Map layers').control).toEqual({ type: 'maps', value: [['a', 1], ['b', .5]], options: [] });
+    expect(row('Map layers').set!([['a', 0], ['b', .5], ['c', 1]])).toEqual({ 'scene-lochjs-maps': 'b:0.5,c:1' });
     expect(describeScene({})).toEqual([]);
   });
 });
