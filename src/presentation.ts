@@ -211,6 +211,10 @@ export class Presentation {
       node.setAttribute(name, value);
     }
   }
+  /** These scene settings in every view. */
+  setScene(values: Record<string, string>) {
+    for (const node of this.elements) for (const [name, value] of Object.entries(values)) node.setAttribute(name, value);
+  }
   edit(index: number, view: Pick<LxaView, 'name' | 'duration' | 'rotations' | 'rotationDuration' | 'walker' | 'transition' | 'hold'>) {
     const node = this.elements[index]; if (!node) return;
     for (const [name, value] of Object.entries({ name: view.name, duration: view.duration, rotations: view.rotations,

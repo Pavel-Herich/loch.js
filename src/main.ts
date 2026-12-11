@@ -63,7 +63,7 @@ import { flashButton, initializePresentation } from './presentation-ui';
 import { capturePresentationCamera, presentationCamera, type PresentationPose } from './presentation-timeline';
 import { applySceneSettings, blendSceneSettings, registerSceneControl, snapshotPresentationControls } from './presentation-scene';
 import { WaterEffects, flowPath } from './water-effects';
-import { speedValue } from './speed';
+import { speedStep, speedText, speedValue } from './speed';
 import { WaterComposite } from './water-composite';
 import { curveHandles, downhill, mirrorHandle, type Handles, type Vec3 } from './water-curve';
 import { PresentationGuides } from './presentation-guides';
@@ -3625,7 +3625,7 @@ let speed = 1;
 try { const kept = speedValue(localStorage.getItem(SPEED_KEY) ?? ''); if (kept !== undefined) speed = kept; } catch { /* 1×. */ }
 function setSpeed(value: number) {
   speed = speedValue(String(value)) ?? 1;
-  for (const control of speedControls) control.value = speed.toFixed(1);
+  for (const control of speedControls) control.value = speedText(speed);
   autorotate.period = AUTOROTATE_PERIOD_SECONDS / speed;
   try { localStorage.setItem(SPEED_KEY, String(speed)); } catch { /* For this session. */ }
 }
@@ -3679,13 +3679,13 @@ document.querySelector('#menus')!.addEventListener('change', event => {
 document.querySelector('#menus')!.addEventListener('click', event => {
   if ((event.target as HTMLElement).closest('[data-view]')) presentation.player.stop();
 });
-// Typed (a comma or a point) and applied on Enter or leaving the field; ↑ ↓ step by a tenth. Anything else puts the speed back.
+// Typed (a comma or a point) and applied on Enter or leaving the field; ↑ ↓ step by a tenth (0.05 below 0.1). Anything else puts the speed back.
 for (const control of speedControls) {
-  const apply = (value: number | undefined) => { if (value !== undefined && value !== speed) { setSpeed(value); presentation.rebuild(); } else control.value = speed.toFixed(1); };
+  const apply = (value: number | undefined) => { if (value !== undefined && value !== speed) { setSpeed(value); presentation.rebuild(); } else control.value = speedText(speed); };
   control.addEventListener('change', () => apply(speedValue(control.value)));
   control.addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); apply(speedValue(control.value)); control.select(); }
-    else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); apply(speedValue(String(speed + (event.key === 'ArrowUp' ? .1 : -.1)))); control.select(); }
+    else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); apply(speedStep(speed, event.key === 'ArrowUp')); control.select(); }
   });
   control.addEventListener('focus', () => control.select());
 }

@@ -98,3 +98,27 @@ export function snapshotPresentationControls() {
   const extraValues = extras.map(control => [control, control.capture()] as const);
   return () => { for (const [id, value] of values) setControl(id, value); for (const [control, value] of extraValues) control.apply(value); };
 }
+
+/** Settings kept as several attributes that change together (station labels; centreline colour). */
+const sceneGroups = [['scene-vis-labels', 'scene-label-comment', 'scene-label-altitude', 'scene-label-name', 'scene-label-survey'],
+  ['scene-color-mode', 'scene-color-apply-centerline']];
+/**
+ * What the user switched (from `before` to `after`) that every view shares, for every view: a
+ * setting all views have alike is no change between them, so Visibility and the rest keep deciding
+ * what the animation shows. A setting that differs between views stays with each view.
+ */
+export function sharedSceneChanges(views: readonly Record<string, string>[], before: Record<string, string>, after: Record<string, string>) {
+  const changed = Object.keys(after).filter(key => after[key] !== before[key]);
+  const result: Record<string, string> = {};
+  if (!views.length) return result;
+  const done = new Set<string>();
+  for (const key of changed) {
+    if (done.has(key)) continue;
+    const keys = sceneGroups.find(group => group.includes(key)) ?? [key];
+    keys.forEach(item => done.add(item));
+    // Every view that has it has the value it had before (views without it follow the current setting anyway).
+    const alike = keys.every(item => views.every(view => view[item] === undefined || view[item] === before[item]));
+    if (alike) for (const item of keys) if (after[item] !== undefined) result[item] = after[item];
+  }
+  return result;
+}

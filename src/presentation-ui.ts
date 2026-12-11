@@ -12,7 +12,7 @@ const effectDialogElement = () => globalThis.document.querySelector<HTMLDialogEl
 import type { PositionLabel } from './station-labels';
 import { PresentationTimeline, type PresentationPose } from './presentation-timeline';
 import { PresentationPlayer } from './presentation-player';
-import { applySceneSettings, blendSceneSettings, captureSceneSettings } from './presentation-scene';
+import { applySceneSettings, blendSceneSettings, captureSceneSettings, sharedSceneChanges } from './presentation-scene';
 import { initializeSaveFile } from './save-image';
 import { readPresentationXml } from './presentation-file';
 
@@ -472,6 +472,28 @@ export function initializePresentation(host: Host) {
     else if (panel.open && !detached) { panel.close(); event.preventDefault(); }
   }
   globalThis.document.addEventListener('keydown', escape);
+  /*
+   * With Scene changes, a setting switched by hand (Visibility, the menus, the dock) that every view
+   * has alike is switched in every view, so the animation and its film show what the view shows;
+   * a setting that differs between views stays with each of them (Update takes the view's own).
+   */
+  let sceneBefore: Record<string, string> | undefined, sceneCheck: ReturnType<typeof setTimeout> | undefined;
+  const watching = (event: Event) => document.sceneChanges && document.count > 0 && !player.playing && host.canPlay()
+    && !(event.target instanceof Node && (panel.contains(event.target) || event.target.ownerDocument !== globalThis.document || (event.target as Element).closest?.('dialog')));
+  const before = (event: Event) => { if (event.isTrusted && watching(event)) sceneBefore = captureSceneSettings(); };
+  const after = (event: Event) => {
+    if (!event.isTrusted || !sceneBefore || !watching(event)) return;
+    globalThis.clearTimeout(sceneCheck);
+    sceneCheck = globalThis.setTimeout(() => {
+      if (!sceneBefore || player.playing) return;
+      const now = captureSceneSettings();
+      const shared = sharedSceneChanges(document.views().map(view => view.scene), sceneBefore, now);
+      sceneBefore = now;
+      if (Object.keys(shared).length) mutate(() => { document.setScene(shared); appliedScene = list.selectedIndex; });
+    }, 0);
+  };
+  for (const type of ['pointerdown', 'keydown']) globalThis.document.addEventListener(type, before, true);
+  for (const type of ['change', 'click', 'keyup', 'pointerup']) globalThis.document.addEventListener(type, after, true);
   rebuild();
   return { player, loadFile, refresh, toggle, timeline: () => timeline, resetScene() { appliedScene = -1; },
     /** Rebuild the timeline (after a speed change), keeping the selected view. */

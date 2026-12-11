@@ -87,7 +87,7 @@
       <label><input id="walker" type="checkbox"/> Walker</label>
       <label><input id="autorotate" type="checkbox"/> Autorotate</label>
       <label><input id="play-presentation" type="checkbox"/> Play animation</label>
-      <label class="speed-control">Speed <input id="animation-speed" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="Speed of rotation and animation, 0.1 to 5" title="Speed of the autorotation and of animations, when played and in MP4: 0.1 to 5 by tenths (type it, or ↑ ↓); 1 = a turn in 15 s, animations as saved"/><span aria-hidden="true">×</span></label>
+      <label class="speed-control">Speed <input id="animation-speed" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="Speed of rotation and animation, 0.05 to 5" title="Speed of the autorotation and of animations, when played and in MP4: 0.05, then 0.1 to 5 by tenths (type it, or ↑ ↓); 1 = a turn in 15 s, animations as saved"/><span aria-hidden="true">×</span></label>
       <button id="animation-editor" type="button">Animation…</button>
       <label><input id="perspective" type="checkbox" checked/> Perspective</label>
       <label><input id="lock-tilt" type="checkbox"/> Lock tilt</label>
@@ -212,7 +212,7 @@
   <select id="presentation-effects" size="3" aria-label="Water effects" title="Rain over an area, water flowing along a line, from the arrival at one view until the camera reaches the view after another"></select>
   <div class="presentation-actions"><button id="effect-rain" type="button" disabled>Add rain…</button><button id="effect-flow" type="button" disabled>Add flow…</button><button id="effect-edit" type="button" disabled>Edit…</button><button id="effect-delete" type="button" disabled>Delete</button><button id="effect-pause" type="button" aria-pressed="false" title="Stop the rain and the flowing water in the view while making the animation (playback and films still move)">Stop water</button></div>
   <div class="presentation-actions"><button id="presentation-new" type="button">New</button><button id="presentation-load" type="button">Load .lxa…</button><button id="presentation-save" type="button">Save .lxa…</button><button id="presentation-mp4" type="button" disabled>Save MP4…</button></div>
-  <label class="speed-control">Speed <input id="presentation-speed" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="Animation speed, 0.1 to 5" title="Every duration divided by this when played and in MP4 (0.1 to 5 by tenths; type it, or ↑ ↓); the .lxa file keeps its own"/><span aria-hidden="true">×</span></label>
+  <label class="speed-control">Speed <input id="presentation-speed" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="Animation speed, 0.05 to 5" title="Every duration divided by this when played and in MP4 (0.05, then 0.1 to 5 by tenths; type it, or ↑ ↓); the .lxa file keeps its own"/><span aria-hidden="true">×</span></label>
   <label class="presentation-caption">Caption <input id="presentation-caption" type="text" autocomplete="off" placeholder="The model's name" title="Shown at the bottom of the MP4 instead of the model's name; saved in the .lxa"/></label>
   <label><input id="presentation-loop" type="checkbox" checked/> Loop animation</label><label><input id="presentation-scene-changes" type="checkbox"/> Scene changes</label>
   <input id="presentation-file" type="file" accept=".lxa,.xml" hidden/>

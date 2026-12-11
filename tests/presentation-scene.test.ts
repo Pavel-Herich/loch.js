@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applySceneSettings, blendSceneSettings, captureSceneSettings, presentationControlIds, registerSceneControl, snapshotPresentationControls } from '../src/presentation-scene';
+import { applySceneSettings, blendSceneSettings, captureSceneSettings, presentationControlIds, registerSceneControl, sharedSceneChanges, snapshotPresentationControls } from '../src/presentation-scene';
 
 class Control extends EventTarget {
   type = 'checkbox'; checked = true; value = ''; events: string[] = [];
@@ -76,5 +76,23 @@ describe('presentation scene settings', () => {
     expect(blended).toBe('b:.5>c:1@0.25');
     restore();
     expect(value).toBe('a:1');
+  });
+});
+
+
+describe('settings switched by hand that every view shares', () => {
+  const on = { 'scene-vis-walls': 'true', 'scene-vis-centerline': 'true', 'scene-vis-labels': 'true', 'scene-label-name': 'true', 'scene-label-comment': 'false' };
+  it('go to every view; settings that differ between views stay with them', () => {
+    const before = { ...on }, after = { ...on, 'scene-vis-walls': 'false', 'scene-vis-centerline': 'false' };
+    expect(sharedSceneChanges([on, on], before, after)).toEqual({ 'scene-vis-walls': 'false', 'scene-vis-centerline': 'false' });
+    expect(sharedSceneChanges([on, { ...on, 'scene-vis-walls': 'false' }], before, after)).toEqual({ 'scene-vis-centerline': 'false' });
+    expect(sharedSceneChanges([], before, after)).toEqual({});
+    expect(sharedSceneChanges([on], before, before)).toEqual({});
+  });
+  it('keeps the station-label attributes together', () => {
+    const after = { ...on, 'scene-vis-labels': 'false', 'scene-label-name': 'false' };
+    expect(sharedSceneChanges([on, on], on, after)).toEqual({ 'scene-vis-labels': 'false', 'scene-label-name': 'false', 'scene-label-comment': 'false' });
+    const other = { ...on, 'scene-label-name': 'false', 'scene-label-comment': 'true' };
+    expect(sharedSceneChanges([on, other], on, after)).toEqual({});
   });
 });

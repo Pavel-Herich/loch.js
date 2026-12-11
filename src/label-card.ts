@@ -81,68 +81,14 @@ export function labelLines(text: string) {
   while (lines.length && !lines[lines.length - 1]) lines.pop();
   return lines.slice(0, MAX_LINES);
 }
-export type CardContent = {
-  /** A bold heading above the text (optional). */
-  title?: string;
-  /** Where the card sits relative to its default place above the anchor, in CSS px (right, up). */
-  offset?: [number, number];
-  /** How far the label has appeared in the animation (0–1): it rises into place with this alone, not when a hill hides it. */
-  appear?: number };
-
-/**
- * Draws one label anchored at x, y (CSS px) on a view of `width` × `height`; returns the box it
- * covers (anchor, leader and card) for decluttering. One line without a heading is the pill of
- * old; a heading or more lines make a card with the heading bold and the text below it.
- */
-export function drawLabelCard(context: CanvasRenderingContext2D, name: string, icon: CardIcon, x: number, y: number,
-  width: number, height: number, alpha: number, light: boolean, content: CardContent = {}): CardBox {
-  const accent = ACCENT[icon] ?? ACCENT.none;
-  context.save();
-  context.globalAlpha *= Math.max(0, Math.min(1, alpha));
-  context.textBaseline = 'middle';
-  const heading = (content.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
-  // Text alone is bold as it always was; under a heading it is the lighter body text.
-  const rows: { text: string; font: string; line: number; colour: 'main' | 'muted' }[] = [];
-  if (heading) { context.font = FONT; rows.push({ text: fitted(context, heading), font: FONT, line: TITLE_LINE, colour: 'main' }); }
-  for (const line of labelLines(name.slice(0, 1000))) {
-    const font = heading ? BODY_FONT : FONT;
-    context.font = font;
-    rows.push({ text: fitted(context, line), font, line: heading ? BODY_LINE : TITLE_LINE, colour: heading ? 'muted' : 'main' });
-  }
-  const textWidth = Math.max(0, ...rows.map(row => { context.font = row.font; return context.measureText(row.text).width; }));
-  const badge = icon !== 'none';
-  const pill = rows.length <= 1;
-  // An icon without text: the badge alone in a round card.
-  const cardWidth = rows.length ? Math.ceil((badge ? PAD + BADGE + GAP : 12) + textWidth + 12) : PAD * 2 + BADGE;
-  const cardHeight = pill ? HEIGHT : Math.max(HEIGHT, PAD_TOP + rows.reduce((sum, row) => sum + row.line, 0) + PAD_BOTTOM);
-  const [dx, dy] = content.offset ?? [0, 0];
-  const moved = Boolean(dx || dy);
-  // Above the place; below it where the top of the view leaves no room (unless moved by hand). Rising into place as it fades in.
-  const rise = (1 - Math.max(0, Math.min(1, content.appear ?? alpha))) * 8;
-  let top = y - ANCHOR - LEADER - cardHeight + rise - dy;
-  const below = !moved && top < MARGIN;
-  if (below) top = y + ANCHOR + LEADER - rise;
-  top = Math.max(MARGIN, Math.min(height - cardHeight - MARGIN, top));
-  const left = Math.max(MARGIN, Math.min(width - cardWidth - MARGIN, x - cardWidth / 2 + dx));
-
-  // Leader from the anchor to the nearest point of the card (none when the card covers the anchor).
-  const radius = pill ? HEIGHT / 2 : 10;
-  const nearX = Math.max(left + Math.min(radius, cardWidth / 2), Math.min(left + cardWidth - Math.min(radius, cardWidth / 2), x));
-  const nearY = Math.max(top, Math.min(top + cardHeight, y));
-  const inside = x >= left && x <= left + cardWidth && y >= top && y <= top + cardHeight;
-  const toY = y < top ? top : y > top + cardHeight ? top + cardHeight : nearY;
-  const toX = y < top || y > top + cardHeight ? nearX : x < left ? left : left + cardWidth;
-  if (!inside) {
-    const length = Math.hypot(toX - x, toY - y) || 1;
-    context.strokeStyle = light ? 'rgba(19, 33, 44, .75)' : 'rgba(255, 255, 255, .85)'; context.lineWidth = 1.5;
-    context.beginPath(); context.moveTo(x + (toX - x) / length * ANCHOR, y + (toY - y) / length * ANCHOR); context.lineTo(toX, toY); context.stroke();
-  }
-
-  // Anchor: the accent colour ringed in white (dark on white).
-  context.beginPath(); context.arc(x, y, ANCHOR, 0, Math.PI * 2);
-  context.fillStyle = accent; context.fill();
-  context.lineWidth = 2; context.strokeStyle = light ? '#13212c' : '#ffffff'; context.stroke();
-
+type Row = { text: string; font: string; line: number; colour: 'main' | 'muted' };
+const cardRadius = (pill: boolean) => pill ? HEIGHT / 2 : 10;
+/** Room round a card's picture for its shadow (CSS px). */
+const CARD_EDGE = 16;
+/** The card itself (shadow, frame, badge and lines) with its top left corner at left, top. */
+function drawCardBody(context: CanvasRenderingContext2D, rows: Row[], icon: CardIcon, accent: string, light: boolean, badge: boolean, pill: boolean,
+  left: number, top: number, cardWidth: number, cardHeight: number) {
+  const radius = cardRadius(pill);
   // The card, with a soft shadow.
   context.save();
   context.shadowColor = light ? 'rgba(0, 0, 0, .18)' : 'rgba(0, 0, 0, .45)'; context.shadowBlur = 10; context.shadowOffsetY = 2;
@@ -167,6 +113,106 @@ export function drawLabelCard(context: CanvasRenderingContext2D, name: string, i
     context.fillText(row.text, textLeft, rowTop + row.line / 2 + .5);
     rowTop += row.line;
   }
+}
+
+type Picture = { canvas: HTMLCanvasElement | OffscreenCanvas; width: number; height: number };
+const pictures = new Map<string, Picture>();
+/** A card drawn once at the canvas's scale, kept while it looks the same (undefined where there is no canvas to draw it on). */
+function cardPicture(scaleX: number, scaleY: number, cardWidth: number, cardHeight: number, key: string, draw: (context: CanvasRenderingContext2D) => void) {
+  const id = `${scaleX}|${scaleY}|${cardWidth}|${cardHeight}|${key}`;
+  const kept = pictures.get(id);
+  if (kept) return kept;
+  const width = cardWidth + CARD_EDGE * 2, height = cardHeight + CARD_EDGE * 2;
+  const pixelsX = Math.ceil(width * scaleX), pixelsY = Math.ceil(height * scaleY);
+  let canvas: HTMLCanvasElement | OffscreenCanvas;
+  if (typeof OffscreenCanvas !== 'undefined') canvas = new OffscreenCanvas(pixelsX, pixelsY);
+  else if (typeof document !== 'undefined' && typeof document.createElement === 'function') { canvas = document.createElement('canvas'); canvas.width = pixelsX; canvas.height = pixelsY; }
+  else return undefined;
+  const context = canvas.getContext('2d') as CanvasRenderingContext2D | null;
+  if (!context || typeof context.setTransform !== 'function') return undefined;
+  context.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+  draw(context);
+  if (pictures.size >= 64) pictures.delete(pictures.keys().next().value!);
+  const picture = { canvas, width: pixelsX / scaleX, height: pixelsY / scaleY };
+  pictures.set(id, picture);
+  return picture;
+}
+export type CardContent = {
+  /** A bold heading above the text (optional). */
+  title?: string;
+  /** Where the card sits relative to its default place above the anchor, in CSS px (right, up). */
+  offset?: [number, number];
+  /** How far the label has appeared in the animation (0–1): it rises into place with this alone, not when a hill hides it. */
+  appear?: number };
+
+/**
+ * Draws one label anchored at x, y (CSS px) on a view of `width` × `height`; returns the box it
+ * covers (anchor, leader and card) for decluttering. One line without a heading is the pill of
+ * old; a heading or more lines make a card with the heading bold and the text below it.
+ */
+export function drawLabelCard(context: CanvasRenderingContext2D, name: string, icon: CardIcon, x: number, y: number,
+  width: number, height: number, alpha: number, light: boolean, content: CardContent = {}): CardBox {
+  const accent = ACCENT[icon] ?? ACCENT.none;
+  context.save();
+  context.globalAlpha *= Math.max(0, Math.min(1, alpha));
+  context.textBaseline = 'middle';
+  const heading = (content.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  // Text alone is bold as it always was; under a heading it is the lighter body text.
+  const rows: Row[] = [];
+  if (heading) { context.font = FONT; rows.push({ text: fitted(context, heading), font: FONT, line: TITLE_LINE, colour: 'main' }); }
+  for (const line of labelLines(name.slice(0, 1000))) {
+    const font = heading ? BODY_FONT : FONT;
+    context.font = font;
+    rows.push({ text: fitted(context, line), font, line: heading ? BODY_LINE : TITLE_LINE, colour: heading ? 'muted' : 'main' });
+  }
+  const textWidth = Math.max(0, ...rows.map(row => { context.font = row.font; return context.measureText(row.text).width; }));
+  const badge = icon !== 'none';
+  const pill = rows.length <= 1;
+  // An icon without text: the badge alone in a round card.
+  const cardWidth = rows.length ? Math.ceil((badge ? PAD + BADGE + GAP : 12) + textWidth + 12) : PAD * 2 + BADGE;
+  const cardHeight = pill ? HEIGHT : Math.max(HEIGHT, PAD_TOP + rows.reduce((sum, row) => sum + row.line, 0) + PAD_BOTTOM);
+  const [dx, dy] = content.offset ?? [0, 0];
+  const moved = Boolean(dx || dy);
+  // Above the place; below it where the top of the view leaves no room (unless moved by hand). Rising into place as it fades in.
+  const rise = (1 - Math.max(0, Math.min(1, content.appear ?? alpha))) * 8;
+  let top = y - ANCHOR - LEADER - cardHeight + rise - dy;
+  const below = !moved && top < MARGIN;
+  if (below) top = y + ANCHOR + LEADER - rise;
+  top = Math.max(MARGIN, Math.min(height - cardHeight - MARGIN, top));
+  let left = Math.max(MARGIN, Math.min(width - cardWidth - MARGIN, x - cardWidth / 2 + dx));
+  // The card is drawn once into a picture of its own and that picture placed on the view, so it moves
+  // with its place by fractions of a pixel as one piece: text is drawn on whole pixels up and down
+  // whatever is asked, and drawn straight here its lines would hop against the card and the place
+  // (a heading and the text under it each in its own way). Without such pictures it moves a whole pixel at a time.
+  const transform = typeof context.getTransform === 'function' ? context.getTransform() : undefined;
+  const plain = transform && transform.a > 0 && transform.d > 0 && !transform.b && !transform.c ? transform : undefined;
+  const picture = plain ? cardPicture(plain.a, plain.d, cardWidth, cardHeight, [light, icon, heading, ...rows.map(row => row.text)].join('\u0001'),
+    target => drawCardBody(target, rows, icon, accent, light, badge, pill, CARD_EDGE, CARD_EDGE, cardWidth, cardHeight)) : undefined;
+  if (plain && !picture) {
+    left = (Math.round(left * plain.a + plain.e) - plain.e) / plain.a;
+    top = (Math.round(top * plain.d + plain.f) - plain.f) / plain.d;
+  }
+
+  // Leader from the anchor to the nearest point of the card (none when the card covers the anchor).
+  const radius = cardRadius(pill);
+  const nearX = Math.max(left + Math.min(radius, cardWidth / 2), Math.min(left + cardWidth - Math.min(radius, cardWidth / 2), x));
+  const nearY = Math.max(top, Math.min(top + cardHeight, y));
+  const inside = x >= left && x <= left + cardWidth && y >= top && y <= top + cardHeight;
+  const toY = y < top ? top : y > top + cardHeight ? top + cardHeight : nearY;
+  const toX = y < top || y > top + cardHeight ? nearX : x < left ? left : left + cardWidth;
+  if (!inside) {
+    const length = Math.hypot(toX - x, toY - y) || 1;
+    context.strokeStyle = light ? 'rgba(19, 33, 44, .75)' : 'rgba(255, 255, 255, .85)'; context.lineWidth = 1.5;
+    context.beginPath(); context.moveTo(x + (toX - x) / length * ANCHOR, y + (toY - y) / length * ANCHOR); context.lineTo(toX, toY); context.stroke();
+  }
+
+  // Anchor: the accent colour ringed in white (dark on white).
+  context.beginPath(); context.arc(x, y, ANCHOR, 0, Math.PI * 2);
+  context.fillStyle = accent; context.fill();
+  context.lineWidth = 2; context.strokeStyle = light ? '#13212c' : '#ffffff'; context.stroke();
+
+  if (picture) context.drawImage(picture.canvas, left - CARD_EDGE, top - CARD_EDGE, picture.width, picture.height);
+  else drawCardBody(context, rows, icon, accent, light, badge, pill, left, top, cardWidth, cardHeight);
   context.restore();
   return { left: Math.min(left, x - ANCHOR), top: Math.min(top, y - ANCHOR), right: Math.max(left + cardWidth, x + ANCHOR), bottom: Math.max(top + cardHeight, y + ANCHOR) };
 }
