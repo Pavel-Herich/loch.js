@@ -409,7 +409,11 @@ export function initializePresentation(host: Host) {
     } catch (error) { host.error(error); }
   });
   play.addEventListener('click', toggle); checkbox.checked = false; checkbox.addEventListener('change', toggle);
-  list.addEventListener('change', select);
+  list.addEventListener('change', () => { listChanged = performance.now(); select(); });
+  // A click on the view already selected goes there again (no change event comes for it): after a model
+  // opened later than the animation, or once the camera has moved away.
+  let listChanged = 0;
+  list.addEventListener('click', () => { if (performance.now() - listChanged > 300 && list.selectedIndex >= 0) select(); });
   globalThis.document.querySelector('#presentation-mark')!.addEventListener('click', () => mutate(() => document.add(host.capture(), host.walker(), captureSceneSettings(), list.selectedIndex < 0 ? document.count - 1 : list.selectedIndex)));
   globalThis.document.querySelector('#presentation-update')!.addEventListener('click', () => mutate(() => document.update(list.selectedIndex, host.capture(), host.walker(), captureSceneSettings())));
   globalThis.document.querySelector('#presentation-delete')!.addEventListener('click', () => mutate(() => { document.remove(list.selectedIndex); }));
@@ -473,6 +477,8 @@ export function initializePresentation(host: Host) {
     /** Rebuild the timeline (after a speed change), keeping the selected view. */
     rebuild() { player.stop(); rebuild(); },
     labelsAt, effectsAt,
+    /** A model has opened: an animation loaded before it goes to its selected view, now that it can. */
+    modelOpened() { if (timeline.views.length && list.selectedIndex >= 0 && !player.playing) select(); else refresh(); },
     /** The animation has rain or flowing water. */
     hasWater: () => document.effects().length > 0,
     /** The water's clock while not playing: the wall clock, or the moment the water was stopped. */

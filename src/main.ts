@@ -3101,6 +3101,7 @@ function finishFileLoading() {
   loadGuard.done();
   setStatusProgress(status);
   menus.collapse();
+  presentation.modelOpened();
   void restoreTerrain().finally(restoreModelLayers);
 }
 detail.addEventListener('change', () => { loadingError = false; invalidateView(); });
@@ -3113,8 +3114,9 @@ chooser.addEventListener('change', () => { openFiles(Array.from(chooser.files ??
 /** A model opens as before; files with a .shp are imported as a point layer instead. */
 function openFiles(files: File[]) {
   // A Loch animation (.lxa, LochPresentation XML) goes to the animation editor.
+  // Opened together with a model, it waits for the model and then goes to its first view.
   const animation = files.find(file => /\.(lxa|xml)$/i.test(file.name));
-  if (animation) { void openAnimation(animation); return; }
+  if (animation) { void openAnimation(animation); files = files.filter(file => file !== animation); if (!files.length) return; }
   // A ZIP with candidates.geojson (or a whole AnLidar export with a *_loch.zip in it) holds LiDAR candidates.
   const zip = files.find(file => /\.zip$/i.test(file.name));
   if (zip && !files.some(file => /\.tiff?$/i.test(file.name) || modelFileFormat(file.name))) {
