@@ -323,10 +323,23 @@ export async function fetchXyz(service: XyzService, extent: Extent, width: numbe
   let failed = 0, blurred = 0, total = 0;
   for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
     const url = tileUrl(service, zoom, tx, ty, apiKey);
+    const ask = () => {
+      const asked: Promise<ImageBitmap | undefined> = tileSource(url, zoom, tx, ty, signal)
+        .catch(error => { if ((error as Error).name === 'AbortError') { if (tileCache.get(url) === asked) tileCache.delete(url); throw error; } return undefined; });
+      return asked;
+    };
     let tile = tileCache.get(url);
-    if (tile) tileCache.delete(url); // Most recently used last.
-    else tile = tileSource(url, zoom, tx, ty, signal).catch(error => { if ((error as Error).name === 'AbortError') { tileCache.delete(url); throw error; } return undefined; });
-    tileCache.set(url, tile);
+    if (tile) {
+      tileCache.delete(url); // Most recently used last.
+      // A tile another piece asked for and then stopped asking (its view changed) is asked again
+      // for this one: otherwise this piece would stop too, and stay without its map.
+      const shared = tile;
+      tile = shared.catch(error => {
+        if ((error as Error).name !== 'AbortError' || signal?.aborted) throw error;
+        const again = ask(); tileCache.set(url, again); return again;
+      });
+    } else tile = ask();
+    tileCache.set(url, tile!);
     // Only recent tiles stay (dropped ones are freed by the browser once drawn).
     while (tileCache.size > 96) tileCache.delete(tileCache.keys().next().value!);
     total++;

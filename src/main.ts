@@ -2355,12 +2355,15 @@ function planOnDemand(id: string, cameras: THREE.Camera[], height: number, densi
     }
   }
   const wanted = [...planned.values()].sort((a, b) => a.distance - b.distance);
-  // Within the memory budget: the farthest pieces get coarser first.
-  const total = () => wanted.reduce((sum, piece) => { const s = size(piece, piece.zoom); return sum + s.width * s.height; }, 0);
-  for (let guard = 0; total() > budget && guard < 2000; guard++) {
-    const farthest = [...wanted].reverse().find(piece => piece.zoom > minZoom);
-    if (!farthest) break;
-    farthest.zoom--;
+  // Within the memory budget: the piece taking the most memory gets coarser first (the farther of
+  // two alike), so a few sharp pieces near the camera do not leave the far edges with almost no map.
+  const pixels = (piece: PlannedPiece) => { const s = size(piece, piece.zoom); return s.width * s.height; };
+  let total = wanted.reduce((sum, piece) => sum + pixels(piece), 0);
+  for (let guard = 0; total > budget && guard < 20000; guard++) {
+    let largest: PlannedPiece | undefined, most = -1;
+    for (const piece of wanted) { const taken = piece.zoom > minZoom ? pixels(piece) : -1; if (taken >= most && taken > 0) { most = taken; largest = piece; } }
+    if (!largest) break;
+    largest.zoom--; total += pixels(largest) - most;
   }
   return wanted;
 }
@@ -2387,7 +2390,8 @@ function refreshOnDemand(id: string) {
   for (const piece of wanted) {
     const current = shown.get(piece.key);
     // A piece still missing tiles (or showing coarser ones in their place) is asked again, a few times.
-    if (current && current.zoom === piece.zoom && (current.loading || !current.missing || (current.retries ?? 0) >= 6)) continue;
+    const loadingNow = Boolean(current?.loading && !current.loading.signal.aborted);
+    if (current && current.zoom === piece.zoom && (loadingNow || (current.retries ?? 0) >= 6 || current.canvas && !current.missing)) continue;
     current?.loading?.abort();
     const loading = new AbortController(), { width, height: rows } = size(piece, piece.zoom);
     request.signal.addEventListener('abort', () => loading.abort());
@@ -2413,7 +2417,13 @@ function refreshOnDemand(id: string) {
       show(canvas);
       if (entry.missing) retryOnDemand(id, entry.retries ?? 0);
     }).catch(error => {
-      if ((error as Error).name === 'AbortError' || entry.loading !== loading) return;
+      if (entry.loading !== loading) return;
+      if ((error as Error).name === 'AbortError') {
+        // Stopped without being asked to (a tile shared with another piece): asked again later,
+        // never left waiting as if it were still loading.
+        if (!loading.signal.aborted) { entry.loading = undefined; entry.missing = Math.max(1, entry.missing ?? 0); retryOnDemand(id, entry.retries ?? 0); }
+        return;
+      }
       shown.delete(piece.key);
       // A service that refuses everything (no CORS, no answer) is switched off with the reason.
       if ((state.failures = (state.failures ?? 0) + 1) >= 3 && state.on) {
@@ -3844,7 +3854,8 @@ function planProgress() {
       total++;
       const shown = state.shown.get(piece.key);
       // Done: loaded at its zoom (tiles a server never gives after six tries are left as they are).
-      if (shown && shown.zoom === piece.zoom && !shown.loading && shown.canvas && (!shown.missing || (shown.retries ?? 0) >= 6)) done++;
+      const loading = shown?.loading && !shown.loading.signal.aborted;
+      if (shown && shown.zoom === piece.zoom && !loading && (shown.canvas && !shown.missing || (shown.retries ?? 0) >= 6)) done++;
     }
   }
   return { total, done };
