@@ -28,9 +28,13 @@ export class ProgressiveView {
     private camera: THREE.PerspectiveCamera | THREE.OrthographicCamera, largeScene: LargeScene, private surface?: THREE.Group, exportSize?: THREE.Vector2,
     private water?: { under: THREE.Object3D; over: THREE.Object3D }) {
     const size = exportSize ?? renderer.getDrawingBufferSize(new THREE.Vector2());
-    // Multisample render targets can discard their color attachment on resolve,
-    // so use a persistent single-sample target for accumulation across frames.
-    this.target = new THREE.WebGLRenderTarget(size.x, size.y, { depthBuffer: true });
+    // Edges smoothed as on screen (multisampling): without it thin passages far away and rain
+    // streaks flicker and step from frame to frame. Batches add up in the multisampled buffer, which
+    // three.js keeps between renders (it discards it after resolving only in the Oculus browser,
+    // where the picture stays single-sampled); 8 samples up to Full HD, 4 up to 4K.
+    const pixels = size.x * size.y, keeps = !/OculusBrowser/.test(globalThis.navigator?.userAgent ?? '');
+    const samples = !keeps || !renderer.capabilities?.maxSamples ? 0 : Math.min(renderer.capabilities.maxSamples, pixels <= 2.2e6 ? 8 : pixels <= 8.9e6 ? 4 : 0);
+    this.target = new THREE.WebGLRenderTarget(size.x, size.y, { depthBuffer: true, samples });
     if (exportSize) this.target.texture.colorSpace = renderer.outputColorSpace;
     this.copyCamera.position.z = 1;
     this.copyMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({

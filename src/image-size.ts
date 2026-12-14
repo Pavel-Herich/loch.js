@@ -89,6 +89,12 @@ export function initializeImageSizeDialog(button: HTMLButtonElement, currentSize
     asOnScreen: () => animation && detail?.value === 'screen',
     overlayScale: () => scale.valueAsNumber / 100, whiteBackground: () => animation ? screenWhiteBackground() : white.checked,
     animationSettings: (): AnimationSettings => ({ fps: fps.valueAsNumber, quality: quality.value as AnimationQuality }),
+    /** The film's map loading before its first frame. */
+    mapProgress(done: number, total: number) {
+      if (!total) return;
+      progress.max = total; progress.value = done; renderingStarted = undefined;
+      progressText.textContent = `Loading the map for the whole film: ${done.toLocaleString()} of ${total.toLocaleString()} pieces (${Math.floor(done / total * 100)} %)`;
+    },
     progress(completed: number, total: number) {
       progress.max = total; progress.value = completed;
       const now = performance.now();

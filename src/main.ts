@@ -2326,13 +2326,14 @@ function onDemandGeometry(service: XyzService) {
  * needs (height: the picture's height in pixels, density: texture pixels per one of them), within
  * the memory budget, the farthest coarser first.
  */
-function planOnDemand(id: string, cameras: THREE.Camera[], height: number, density: number): PlannedPiece[] {
+function planOnDemand(id: string, cameras: THREE.Camera[], height: number, density: number, film = false): PlannedPiece[] {
   const state = mapLayers.get(id)!, service = UNDERLAY_SERVICES.find(item => item.id === id)!;
   if (service.kind !== 'xyz') return [];
   const geometry = onDemandGeometry(service);
   if (!geometry || !height) return [];
   const { latitude, tile, size } = geometry, minZoom = service.minZoom ?? 1;
-  const maxSide = Math.min(renderer.capabilities.maxTextureSize, isCoarse() ? 2048 : 4096), budget = isCoarse() ? 12e6 : 40e6;
+  // A film holds the map of all its shots at once, so on a computer it may take four times the view's memory.
+  const maxSide = Math.min(renderer.capabilities.maxTextureSize, isCoarse() ? 2048 : 4096), budget = isCoarse() ? 12e6 : film ? 160e6 : 40e6;
   const planned = new Map<string, PlannedPiece>();
   for (const view of cameras) {
     view.updateMatrixWorld();
@@ -3829,16 +3830,51 @@ async function mapsSettled(signal: AbortSignal, timeout = 20000) {
  * need and keeps them, so the map does not change while the camera travels (sharper tiles arriving
  * mid-shot). A layer switched on by a view's scene gets its plan when it comes on.
  */
-let planCameras: THREE.Camera[] | undefined, planHeight = 0, planDensity = 1;
-function planMaps(cameras: THREE.Camera[], height: number, density: number) {
-  planCameras = cameras; planHeight = height; planDensity = density;
-  for (const [id, state] of mapLayers) if (state.on && state.shown) { state.plan = planOnDemand(id, cameras, height, density); refreshOnDemand(id); }
+let planCameras: THREE.Camera[] | undefined, planHeight = 0, planDensity = 1, planFilm = false;
+function planMaps(cameras: THREE.Camera[], height: number, density: number, film = false) {
+  planCameras = cameras; planHeight = height; planDensity = density; planFilm = film;
+  for (const [id, state] of mapLayers) if (state.on && state.shown) { state.plan = planOnDemand(id, cameras, height, density, film); refreshOnDemand(id); }
+}
+/** Planned pieces of the layers on: how many there are and how many show at their planned zoom. */
+function planProgress() {
+  let total = 0, done = 0;
+  for (const [, state] of mapLayers) {
+    if (!state.on || !state.plan || !state.shown) continue;
+    for (const piece of state.plan) {
+      total++;
+      const shown = state.shown.get(piece.key);
+      // Done: loaded at its zoom (tiles a server never gives after six tries are left as they are).
+      if (shown && shown.zoom === piece.zoom && !shown.loading && shown.canvas && (!shown.missing || (shown.retries ?? 0) >= 6)) done++;
+    }
+  }
+  return { total, done };
+}
+/**
+ * A film waits until its whole map has loaded at the planned zooms (asking again at once for
+ * pieces that failed or lack tiles), telling how far it is; Cancel stops it, and after 20 minutes
+ * the film goes on with what there is.
+ */
+async function filmMapsReady(signal: AbortSignal, report: (done: number, total: number) => void) {
+  const until = performance.now() + 20 * 60000;
+  let asked = performance.now();
+  for (;;) {
+    signal.throwIfAborted();
+    const { total, done } = planProgress();
+    report(done, total);
+    if (done >= total && viewLoading === 0) return;
+    if (performance.now() > until) return;
+    if (viewLoading === 0 && performance.now() - asked > 1500) {
+      asked = performance.now();
+      for (const [id, state] of mapLayers) if (state.on && state.plan && state.shown) refreshOnDemand(id);
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
 }
 /** Layers on now without a plan (switched on by a view's scene) get one; true when any did. */
 function planNewMaps() {
   if (!planCameras) return false;
   let planned = false;
-  for (const [id, state] of mapLayers) if (state.on && state.shown && !state.plan) { state.plan = planOnDemand(id, planCameras, planHeight, planDensity); refreshOnDemand(id); planned = true; }
+  for (const [id, state] of mapLayers) if (state.on && state.shown && !state.plan) { state.plan = planOnDemand(id, planCameras, planHeight, planDensity, planFilm); refreshOnDemand(id); planned = true; }
   return planned;
 }
 function endMapPlans() {
@@ -3942,7 +3978,6 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
     drawOverlays();
   };
   // A film's map layers load for its camera about once a second of film (and at each view).
-  let filmFrames = 0;
   /** A frame drawn now; its indicators come in `image` a little later (a film draws its next frame meanwhile). */
   const filmFrame = async (view: ViewCamera, target = originalTarget, sceneIndex = -1, nextIndex = sceneIndex, blend = 0): Promise<{ image: Promise<HTMLCanvasElement> }> => {
     signal.throwIfAborted();
@@ -3955,8 +3990,9 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
     // A film waits for its map: all of it before the first frame, a layer a view switches on before
     // that view's frames, and a piece still loading (asked again) before the frame it shows in.
     if (imageDialog.animation() && [...mapLayers.values()].some(state => state.on)) {
-      const fresh = planNewMaps(), first = filmFrames++ === 0;
-      if (fresh || changed || first || viewLoading > 0) await mapsSettled(signal, first ? 180000 : 60000);
+      const fresh = planNewMaps();
+      if (fresh) await filmMapsReady(signal, () => undefined);
+      else if (changed || viewLoading > 0) await mapsSettled(signal, 60000);
     }
     // As on screen: the walls the view would draw for this camera (its Detail setting), in one pass.
     // Otherwise every batch at full detail, one after another; a film keeps their geometry on the
@@ -3988,7 +4024,8 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
       const target = controls.target.clone(), direction = autorotate.direction, settings = { ...imageDialog.animationSettings(), water: presentation.hasWater() };
       if (timeline.views.length) {
         const schedule = timeline.frames(settings.fps), aspect = size.width / size.height;
-        planMaps(sampledCameras(schedule.count, index => presentationCamera(timeline.sample(schedule.time(index)), worldOrigin, aspect, originalCamera)), size.height, 1);
+        planMaps(sampledCameras(schedule.count, index => presentationCamera(timeline.sample(schedule.time(index)), worldOrigin, aspect, originalCamera)), size.height, 1, true);
+        await filmMapsReady(signal, imageDialog.mapProgress);
         return await encodeAnimation(size, index => {
           const pose = timeline.sample(filmSeconds = schedule.time(index));
           return filmFrame(presentationCamera(pose, worldOrigin, size.width / size.height, originalCamera), new THREE.Vector3(...pose.center).sub(worldOrigin), pose.sceneIndex, pose.nextIndex, pose.blend);
@@ -3997,7 +4034,8 @@ const imageExport = initializeSaveFile(imageDialog.save, async () => {
       // No views: one turn round the rotation centre in the autorotation's direction.
       const period = autorotate.period;
       const turn = Math.max(1, Math.round(period * settings.fps));
-      planMaps(sampledCameras(turn, index => animationCamera(originalCamera, target, size, index, direction, settings.fps, period)), size.height, 1);
+      planMaps(sampledCameras(turn, index => animationCamera(originalCamera, target, size, index, direction, settings.fps, period)), size.height, 1, true);
+      await filmMapsReady(signal, imageDialog.mapProgress);
       return await encodeAnimation(size, index => filmFrame(animationCamera(originalCamera, target, size, index, direction, settings.fps, period)), signal, imageDialog.progress, settings, turn);
     }
     const image = await frame(imageCamera(originalCamera, size));
